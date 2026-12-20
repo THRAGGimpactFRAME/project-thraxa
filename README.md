@@ -45,6 +45,16 @@ Help is welcome, especially:
 
 Open an issue or a pull request.
 
+## Balance testing (needs real players)
+The current values were tuned with bots only. Each of these needs testing with real players to make sure no team has an unfair edge:
+- **Police dispatch timer:** is 1 minute after the first hit too fast or too slow?
+- **Equipment:** are the loadouts and perks fair between Guards, Raiders and Police?
+- **Spawns:** does any team get a positional advantage at round start?
+- **Zone lockdowns:** are the base lock for raiders and the 1 km lock for police too strict or too loose?
+- **Round time:** is 10 minutes the right length?
+- **Cash pots:** is the 100k pot, in 10k bags at 2 per raider, rewarding? Is the police's 25% confiscation balanced?
+- **Escape zones:** are the roof heli and the 1 km street escape too easy or too hard?
+
 ## Author
 THRAGG (GitHub: [THRAGGimpactFRAME](https://github.com/THRAGGimpactFRAME), Fluxer: THRAGG). This is the repository for Project THRAXA (formerly "Sierra Heist") referenced in the GTA VI Modding Fluxer ticket THRAGG#5907.
 
