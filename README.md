@@ -20,7 +20,7 @@ Full rules: [DESIGN.md](DESIGN.md)
 
 ## Install
 1. Install VISE into your Vodka release folder.
-2. Copy `scripts/sierra_heist.luau` into `release\scripts\`.
+2. Copy `scripts/project_thraxa.luau` into `release\scripts\`.
 3. Start the game. VISE hot-reloads scripts.
 
 To remove it, delete the file. Nothing in the game files is modified.
@@ -46,7 +46,7 @@ Help is welcome, especially:
 Open an issue or a pull request.
 
 ## Author
-THRAGG (GitHub: [THRAGGimpactFRAME](https://github.com/THRAGGimpactFRAME), Discord: THRAGG). This is the repository for Project THRAXA (formerly "Sierra Heist") referenced in the GTA VI Modding Discord ticket THRAGG#5907.
+THRAGG (GitHub: [THRAGGimpactFRAME](https://github.com/THRAGGimpactFRAME), Fluxer: THRAGG). This is the repository for Project THRAXA (formerly "Sierra Heist") referenced in the GTA VI Modding Fluxer ticket THRAGG#5907.
 
 ## License
 Open source under the [MIT License](LICENSE), and it will stay open source.

@@ -15,7 +15,7 @@
 -- ============================================================================
 local WorldNav = require("world_nav")
 local function dbg(msg: string)
-	vise.log("sierra_heist: " .. msg)
+	vise.log("project_thraxa: " .. msg)
 end
 dbg("script loaded")
 
@@ -1682,7 +1682,7 @@ local function spawn_tick(_dt: number)
 					equip_bot(p.bot, h)
 				elseif now - p.t > FIND_WAIT then
 					table.remove(pending, i)
-					vise.log("sierra_heist: bot did not appear in time; retrying")
+					vise.log("project_thraxa: bot did not appear in time; retrying")
 					if bot_role(p.bot) == "police" and S.policeDist > 600.0 then
 						S.policeDist = 300.0 -- 2 km is too far to stream: fall back to 300 m
 						assign_round_spawns()

@@ -65,6 +65,6 @@ Offline prototype with bots first; multiplayer (SixM) later.
 3. Police confiscation window: until round end.  4. Bots respawn: never mid-round.
 
 ## Safety
-- Single drop-in file `sierra_heist.luau` in release\scripts. No game files touched.
+- Single drop-in file `project_thraxa.luau` in release\scripts. No game files touched.
 - Disabled by default; key 6 starts/restarts a match. Delete/rename the file (or run
   disable.bat) to remove it fully. VISE hot-reloads scripts, so changes apply live.
