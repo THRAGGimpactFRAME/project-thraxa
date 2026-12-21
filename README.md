@@ -56,7 +56,7 @@ The current values were tuned with bots only. Each of these needs testing with r
 - **Escape zones:** are the roof heli and the 1 km street escape too easy or too hard?
 
 ## Author
-THRAGG (GitHub: [THRAGGimpactFRAME](https://github.com/THRAGGimpactFRAME), Fluxer: THRAGG). This is the repository for Project THRAXA (formerly "Sierra Heist") referenced in the GTA VI Modding Fluxer ticket THRAGG#5907.
+THRAGG (GitHub: [THRAGGimpactFRAME](https://github.com/THRAGGimpactFRAME), Fluxer: THRAGG).
 
 ## License
 Open source under the [MIT License](LICENSE), and it will stay open source.
