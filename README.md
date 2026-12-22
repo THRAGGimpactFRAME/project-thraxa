@@ -74,7 +74,7 @@ The current values were tuned with bots only. Each of these needs testing with r
 THRAGG (GitHub: [THRAGGimpactFRAME](https://github.com/THRAGGimpactFRAME), Fluxer: THRAGG).
 
 ## Credits
-The bots' combat settings use numbers from [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT). Native signatures come from [VISE](https://github.com/letilav0/VISE) (MIT).
+The bots' combat settings use numbers from [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT), and the way the mode reads the game's inventory follows it too. Native signatures come from [VISE](https://github.com/letilav0/VISE) (MIT).
 
 ## License
 Open source under the [MIT License](LICENSE), and it will stay open source.

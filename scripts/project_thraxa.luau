@@ -263,7 +263,10 @@ local Icons = {
 	fightNum = {} :: { { number } },
 	carNear = {} :: { [string]: boolean },
 	carTries = {} :: { [string]: number }, -- getaway car -> times put back on its wheels this round
-	landing = {} :: { [string]: { x: number, y: number, z: number, at: number, tries: number } }, -- loot still falling into place
+	sweepAgain = false, -- the vehicle sweep runs once more in the running round (a getaway car is pushed off its mark)
+	landing = {} :: { [string]: { x: number, y: number, z: number, at: number, tries: number, pass: number?, rest: number? } },
+	putBack = {} :: { [string]: boolean }, -- packages the mod itself just moved: not a pickup
+	wokeSpot = {} :: { [any]: boolean }, -- loot spots whose packages were woken because you came near, and packages held in place -- loot still falling into place
 	lootResets = 0,
 	leftovers = {} :: { [string]: number }, -- packages already in a bag: their object goes at this time
 	hintT = 0.0,
@@ -2070,6 +2073,18 @@ local function queue_loot_props()
 	end
 end
 
+-- Packages of a spot (near x, y when given) are pushed down, so none keeps hanging in the air.
+function Icons.wake_goods(sp: LootSpot, x: number?, y: number?)
+	for _, h in sp.props do
+		if Icons.landing[h] == nil and not Icons.wokeSpot[h] then
+			local hx, hy = coords(h)
+			if hx ~= nil and (x == nil or y == nil or dist2d(hx, hy, x, y) < 0.8) then
+				Icons.let_fall(h)
+			end
+		end
+	end
+end
+
 -- One goods prop at a time: create, then find it (VISE creation gives no handle).
 local function loot_props_tick()
 	-- Packages 2 s after they were let go: they stay where they landed, unless one fell through the
@@ -2077,12 +2092,28 @@ local function loot_props_tick()
 	for h, l in Icons.landing do
 		if S.clock >= l.at then
 			local x, y, z = coords(h)
-			if x == nil or (dist2d(x, y, l.x, l.y) <= 2.0 and z > l.z - 2.5 and z < l.z + 0.8) then
+			if x == nil then
 				Icons.landing[h] = nil
+			elseif dist2d(x, y, l.x, l.y) <= 2.0 and z > l.z - 2.5 and z < l.z + 0.8 then
+				-- Pushed down once more (3 times): one that fell asleep in the air, or lay on something
+				-- that was cleared away since, falls now and not when somebody touches it.
+				local pass = l.pass or 0
+				if l.rest ~= nil and l.rest - z > 0.1 then
+					dbg(string.format("package hung in the air: it fell %.2f m when woken (push %d)", l.rest - z, pass))
+				end
+				if pass >= 3 then
+					Icons.landing[h] = nil
+				else
+					l.pass, l.rest, l.at = pass + 1, z, S.clock + 2.0
+					Icons.let_fall(h)
+				end
+			elseif l.pass ~= nil then
+				Icons.landing[h] = nil -- it had landed: somebody kicked or took it since, so it is left alone
 			else
 				l.tries += 1
 				l.at = S.clock + 2.0
 				Icons.lootResets += 1
+				Icons.putBack[h] = true
 				pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", h, l.x, l.y, l.z + 0.1, false, false, false, 0.0)
 				if l.tries < 3 then
 					Icons.let_fall(h)
@@ -2090,6 +2121,7 @@ local function loot_props_tick()
 					pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", h, l.x, l.y, l.z, false, false, false, 0.0)
 					pcall(N, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
 					Icons.landing[h] = nil
+					Icons.wokeSpot[h] = true -- held in place: never pushed again
 				end
 				dbg(string.format("loot prop left its place (%.1f,%.1f,%.1f): put back, try %d", x, y, z, l.tries))
 			end
@@ -2097,6 +2129,13 @@ local function loot_props_tick()
 	end
 	local job = propJobs[1]
 	if job == nil then
+		local px, py = coords(player_ped() or "")
+		for _, sp in S.lootSpots do
+			if px ~= nil and #sp.props > 0 and not Icons.wokeSpot[sp] and dist2d(px, py, sp.x, sp.y) < 12.0 then
+				Icons.wokeSpot[sp] = true
+				Icons.wake_goods(sp)
+			end
+		end
 		return
 	end
 	local mdl = job.mdl
@@ -2964,7 +3003,14 @@ local function vehicle_sweep_tick()
 				if not valid(v) or claimed[v] or v == mine then
 					break
 				end
-				dbg("sweep vehicle " .. mdl)
+				local vx, vy, vz = coords(v)
+				local by = ""
+				for ci, cm in marks.car do
+					if vx ~= nil and dist2d(vx, vy, cm.x, cm.y) < 12.0 then
+						by = string.format(", %.1f m from car mark %d", dist2d(vx, vy, cm.x, cm.y), ci)
+					end
+				end
+				dbg(string.format("sweep vehicle %s at %.1f,%.1f,%.1f%s", mdl, vx or 0.0, vy or 0.0, vz or 0.0, by))
 				-- Can't be deleted (a game script owns it)? Parked: the game's own come back at the
 				-- end of the match, leftovers of ours (old raider cars, helis, police cars) never do.
 				if (OUR_VEHICLES[mdl] and return_vehicle(v)) or remove_entity(v, false, OUR_VEHICLES[mdl] == true) then
@@ -3000,6 +3046,16 @@ local function vehicle_empty(v: string): boolean
 end
 
 local function protect_empty_vehicles()
+	if Icons.sweepAgain then -- a second vehicle sweep in the running round (vehicles only, not the loot)
+		if not S.active or S.state ~= "active" then
+			Icons.sweepAgain = false -- the next round's own sweep takes over
+		elseif vsweep.i > #ALL_VEHICLE_MODELS + #extraModels then
+			Icons.sweepAgain = false
+			S.sweepDone = true
+		else
+			vehicle_sweep_tick()
+		end
+	end
 	local vs: { string } = {}
 	for _, car in S.raiderCars do
 		table.insert(vs, car)
@@ -3065,8 +3121,16 @@ local function protect_empty_vehicles()
 					continue -- the planned drop, not a repair
 				end
 				S.carFixes += 1
-				dbg(string.format("getaway car %d %s (pitch %.0f, roll %.0f, z %s vs mark %.1f): put back on its wheels", i,
-					if tilted then "tilted" else "in the air or off its mark", pitch, roll, tostring(vz), c.z))
+				dbg(string.format("getaway car %d %s (pitch %.0f, roll %.0f, z %s vs mark %.1f, %.1f m off): put back on its wheels", i,
+					if tilted then "tilted" else "in the air or off its mark", pitch, roll, tostring(vz), c.z, if vx ~= nil then dist2d(vx, vy, c.x, c.y) else -1.0))
+				-- Pushed off again and again: something of the game's stands on the mark. It came after the
+				-- round's vehicle sweep, so that runs once more.
+				if early and Icons.carTries[v] == 2 and S.sweepDone then
+					dbg(string.format("getaway car %d is pushed off its mark: sweeping the game's vehicles again", i))
+					vsweep.i, vsweep.removed, vsweep.hid = 1, 0, 0
+					S.sweepDone = false
+					Icons.sweepAgain = true
+				end
 			end
 		end
 	end
@@ -3913,11 +3977,16 @@ local function credit(b: Bot, sp: LootSpot, h: string, how: string)
 	if i ~= nil then
 		table.remove(sp.props, i)
 	end
+	local lay = home[h]
 	home[h] = nil
 	blockedNow[h] = nil
+	if lay ~= nil then
+		Icons.wake_goods(sp, lay.x, lay.y) -- one that lay on it falls
+	end
 	local label = propLabel[h] or "DRUGS"
 	propLabel[h] = nil
 	if sp.left <= 0 or S.pot < CFG.ITEM_VALUE or not bag_room(b) then
+		Icons.x.past += 1
 		dbg(string.format("a %s went past the limit (%s): not counted", label, how))
 		return
 	end
@@ -3939,15 +4008,10 @@ local function credit(b: Bot, sp: LootSpot, h: string, how: string)
 	dbg(string.format("took %s (%s): %d bag(s), $%d, pot $%d, bags this round %d/%d", label, how, b.bags, b.bag, S.pot, S.bagsOut, CFG.BAGS_PER_ROUND))
 end
 
--- The game's pickup controls (their names hashed). _PREVENT_ENTITY_INTERACTION alone did not stop a
--- player (2026-12-22: 4 packages taken past two full bags), so while you may take nothing these are
--- kept from the game as long as you stand by the goods.
-Icons.PICKUP_KEYS = {
-	0xEB2AC491, 0xBE8593AF, -- INPUT_PICKUP_CARRIABLE, 2
-	0x41AC83D1, 0x399C6619, 0x27D1C284, 0xE6360A8E, -- INPUT_LOOT, 2, 3, INPUT_PICKUP
-	0xF6BB7378, 0x424BD2D2, 0x760A9C6F, 0x84543902, -- INPUT_INTERACT_POS, _NEG, _OPTION1, _OPTION2
-	0xB73BCA77, 0xF19BE385, 0xD51B784F, 0xCEFD9220, -- INPUT_CONTEXT, _SECONDARY, _Y, INPUT_ENTER
-}
+-- The control behind the game's F prompt (place 677 in its table, name unknown; learnt from a real press).
+-- _PREVENT_ENTITY_INTERACTION alone did not stop a player (2026-12-22: 4 packages taken past two full
+-- bags), so while you may take nothing it is kept from the game as long as you stand by the goods.
+Icons.PICKUP_KEYS = { 0xF2BB78BB }
 function Icons.shut_pickup(mx: number, my: number, mz: number, may: boolean)
 	local near = false
 	for _, sp in S.lootSpots do
@@ -4082,6 +4146,10 @@ local function loot_tick(dt: number)
 			local hx, hy, hz = nil, 0.0, 0.0
 			if not gone then
 				hx, hy, hz = coords(h)
+				if Icons.putBack[h] then
+					Icons.putBack[h] = nil
+					hm = nil -- moved by the mod: its place is measured afresh
+				end
 				if hm == nil and hx ~= nil then
 					hm = { x = hx, y = hy, z = hz }
 					home[h] = hm
@@ -4211,6 +4279,8 @@ local function clear_round_entities()
 	loot_reset(false)
 	propLabel = {}
 	Icons.landing = {}
+	Icons.wokeSpot = {}
+	Icons.putBack = {}
 	Icons.leftovers = {}
 	for _, sp in S.lootSpots do
 		for _, h in sp.props do
@@ -4283,6 +4353,9 @@ end
 local function start_round()
 	clear_round_entities()
 	Drops.strip_bag() -- last round's bag is off your shoulder
+	if S.round > 0 then
+		Icons.x.goods_do("clean") -- and its goods out of the game's inventory
+	end
 	reset_round_state()
 	S.round += 1
 	-- Guards & Raiders swap every round (A guards on odd rounds); Police never swap.
@@ -4314,6 +4387,7 @@ local function stop_match(restore: boolean)
 	clear_round_entities()
 	if S.active then
 		Drops.strip_bag()
+		Icons.x.goods_do("clean")
 	end
 	loot_reset(true)
 	-- Give hidden world peds/vehicles back to the game only when the script unloads; a restart (6)
@@ -4366,6 +4440,7 @@ local function start_match()
 		stop_match(false)
 	end
 	S.active = true
+	Icons.x.goods_do("note") -- the drugs you own already: never removed
 	Drops.kits0 = if me ~= nil then Drops.kits(me) else {} -- what you wear yourself: never taken off
 	S.banked = { A = 0, B = 0, P = 0 }
 	S.round = 0
@@ -6267,8 +6342,12 @@ vise.events.on("thraxa:selftest", function(payload: any)
 	dbg("SELFTEST INFO: requested" .. (if payload == "quick" then " (quick: packages and bag only)" else ""))
 end)
 
+vise.events.on("thraxa:goodslook", function(payload: any) -- only reads and logs the drugs you own
+	Icons.x.goods_do(if type(payload) == "string" then payload else "look")
+end)
+
 -- Loot practice (tools/loot_practice.sh): a match with you alone as a raider, put at the goods.
-vise.events.on("thraxa:loottest", function()
+vise.events.on("thraxa:loottest", function(payload: any)
 	if ST ~= nil then
 		return
 	end
@@ -6278,10 +6357,20 @@ vise.events.on("thraxa:loottest", function()
 	S.lootTest, S.lootPlaced = true, false
 	start_match()
 	S.lootTest = S.active
+	if S.active and payload == "auto" then
+		Icons.x.auto_start()
+	end
 	dbg("loot practice: " .. (if S.active then "starting" else "not started: " .. S.roundTag))
 end)
 
 Icons.x.init({
+	delete_object = delete_object,
+	CREDIT_RANGE = CREDIT_RANGE,
+	credit = credit,
+	label_of = function(h: string): string
+		return propLabel[h] or ""
+	end,
+	me_bot = me_bot,
 	CFG = CFG,
 	Icons = Icons,
 	MODEL_POLICE_CAR = MODEL_POLICE_CAR,
@@ -6403,6 +6492,9 @@ vise.on_tick(function(dt: number)
 	Icons.shot_tick()
 	Icons.mark_tick()
 	Icons.x.wall_tick()
+	Icons.x.goods_tick(N, player_ped, dbg)
+	Icons.x.count_tick(dt, Icons.x.T)
+	Icons.x.auto_tick(dt, Icons.x.T)
 	if vise.input.just_pressed(187) then -- "=": remove the vehicle you're sitting in, every round from now on
 		local v = player_vehicle()
 		if v ~= nil then

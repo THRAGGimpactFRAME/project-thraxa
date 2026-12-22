@@ -343,7 +343,464 @@ X.VEHICLE_MODELS = {
 	"0x2B33B0680B745963", -- vise-validate: model-hash traincar2
 }
 
+-- ---- The game's own goods ---------------------------------------------------------------------
+-- A package you take also goes into the game's inventory (weed and pills), and stays there when the
+-- shoulder bag comes off: goods in a bag you don't have. So the stacks you own are noted when a match
+-- starts, and what came on top since then is removed together with the bag, one pack at a time
+-- (WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID: despite its name it takes one of any item, exe 0x4AA4F90;
+-- INVENTORY::_REMOVE_INVENTORY_ITEM_BY_GUID refuses all but weapons). What you had before stays.
+-- Record layout and inventory walk after Kerosene (ACDevkit, MIT): +0x00 GUID, +0x10 item,
+-- +0x14 parent GUID, +0x30 quantity, +0x38 children.
+X.GOODS = { [0xBEFB879F] = "WEED", [0x8F9D8CFA] = "PILLS" }
+X.BOXES = { [0x970D49AE] = true, [0x8C703474] = true } -- the inventory containers the packs lie in
+X.BODY = 0xADD53A2D -- what you carry on you: the shoulder bag's container appears here at the first pickup
+X.goods = { boxes = {} :: { string }, inv = 0, queue = {} :: { string }, job = nil :: any, known = nil :: any, total0 = 0 }
+function X.goods_do(what: string) -- "note" at match start, "clean" with the bag, "look" only reads
+	table.insert(X.goods.queue, what)
+end
+function X.goods_tick(N: any, player_ped: any, dbg: any)
+	local G = X.goods
+	local function get(inv: number, guid: string): buffer?
+		local g, rec = buffer.create(32), buffer.create(128)
+		buffer.writestring(g, 0, guid)
+		local ok, got = N("INVENTORY::INVENTORY_GET_INVENTORY_ITEM", "i32,buf,buf,b->b", inv, g, rec, false)
+		return if ok and got == true then rec else nil
+	end
+	local job = G.job
+	if job == nil then
+		if G.again ~= nil then
+			G.again.wait -= 1
+			if G.again.wait > 0 then
+				return
+			end
+			G.pass = G.again.pass
+			table.insert(G.queue, 1, G.again.what)
+			G.again = nil
+		end
+		if #G.queue == 0 then
+			return
+		end
+		local what = table.remove(G.queue, 1) :: string
+		if what == "note" then -- only now: a clean of the last match may have been waiting in front
+			G.known = nil
+		end
+		local me = player_ped()
+		local ok, inv = N("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", me)
+		if me == nil or not ok or type(inv) ~= "number" or inv == 0 or inv == -1 then
+			dbg("goods " .. what .. ": no inventory to read")
+			return
+		end
+		local g = buffer.create(32)
+		local okw, gotw = N("INVENTORY::INVENTORY_GET_GUID_FROM_ITEMID", "i32,buf,u32,u32,buf->b", inv, buffer.create(32), 0x350BCC77, 0x3DABBFA7, g)
+		if not okw or gotw ~= true then
+			dbg("goods " .. what .. ": inventory root not found")
+			return
+		end
+		local root = buffer.readstring(g, 0, 16)
+		for _ = 1, 16 do
+			local rec = get(inv, root)
+			local up = if rec ~= nil then buffer.readstring(rec, 0x14, 16) else string.rep("\0", 16)
+			if up == string.rep("\0", 16) then
+				break
+			end
+			root = up
+		end
+		local rec = get(inv, root)
+		if rec == nil then
+			dbg("goods " .. what .. ": inventory root not readable")
+			return
+		end
+		G.job = { what = what, inv = inv, stack = { { g = root, item = buffer.readu32(rec, 0x10), kids = buffer.readu32(rec, 0x38), i = 0 } }, found = {}, boxes = {}, seen = 0, drop = nil, asked = 0, beat = false, pass = G.pass or 1 }
+		G.pass = nil
+		return
+	end
+	if job.drop ~= nil then -- one pack every other tick
+		job.beat = not job.beat
+		if job.beat then
+			return
+		end
+		local r: any = job.drop[1]
+		local me = player_ped()
+		if r == nil or me == nil then
+			dbg(string.format("goods: asked the game to remove %d pack(s) from the match", job.asked))
+			G.job = nil
+			if job.asked > 0 and job.pass < 3 then -- look again: anything left is asked for once more
+				G.again = { wait = 150, pass = job.pass + 1, what = job.what }
+			end
+			return
+		end
+		local g = buffer.create(32)
+		buffer.writestring(g, 0, r.g)
+		N("WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID", "h,buf,u32->i32", me, g, 0x8F86DE4F)
+		job.asked += 1
+		r.n -= 1
+		if r.n <= 0 then
+			table.remove(job.drop, 1)
+		end
+		return
+	end
+	local budget = 150
+	while budget > 0 and #job.stack > 0 do
+		local top = job.stack[#job.stack]
+		if top.i >= top.kids then
+			table.remove(job.stack)
+		else
+			budget -= 1
+			job.seen += 1
+			local g, rec = buffer.create(32), buffer.create(128)
+			buffer.writestring(g, 0, top.g)
+			local ok, got = N("INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD", "i32,buf,i32,buf->b", job.inv, g, top.i, rec)
+			top.i += 1
+			if ok and got == true then
+				local item, kids = buffer.readu32(rec, 0x10), buffer.readu32(rec, 0x38)
+				local guid = buffer.readstring(rec, 0, 16)
+				if X.GOODS[item] ~= nil then
+					table.insert(job.found, { g = guid, item = item, n = buffer.readu32(rec, 0x30), under = top.item, slot = buffer.readu32(rec, 0x24) })
+				end
+				if item == X.BODY then
+					table.insert(job.boxes, guid)
+				end
+				if kids > 0 and kids < 20000 and #job.stack < 9 and item ~= 0x350BCC77 then -- not the wardrobe: thousands of clothes
+					table.insert(job.stack, { g = guid, item = item, kids = kids, i = 0 })
+				end
+			end
+		end
+	end
+	if #job.stack > 0 then
+		if job.seen > 40000 then
+			dbg("goods " .. job.what .. ": inventory too large, stopped; nothing removed")
+			G.job = nil
+		end
+		return
+	end
+	G.boxes, G.inv = job.boxes, job.inv
+	local total = 0
+	for _, r in job.found do
+		total += r.n
+		dbg(string.format("goods %s: %d %s under %08X slot %08X%s", job.what, r.n, X.GOODS[r.item], r.under, r.slot,
+			if G.known ~= nil and G.known[r.g] == nil then " (new since the match began)" else ""))
+	end
+	dbg(string.format("goods %s: %d stack(s), %d in all, %d records read", job.what, #job.found, total, job.seen))
+	if job.what == "note" then
+		G.known, G.total0 = {}, total
+		for _, r in job.found do
+			G.known[r.g] = r.n
+		end
+	elseif job.what == "clean" and G.known ~= nil then
+		local spare = total - G.total0 -- never more than the match brought
+		job.drop = {}
+		for _, r in job.found do
+			local extra = math.min(r.n - (G.known[r.g] or 0), spare)
+			if extra > 0 then
+				spare -= extra
+				table.insert(job.drop, { g = r.g, item = r.item, n = extra })
+			end
+		end
+		return
+	elseif string.sub(job.what, 1, 5) == "drop " then -- development: "drop ITEM UNDER COUNT" clears exactly that stack
+		local hit = {}
+		for _, r in job.found do
+			if job.what == string.format("drop %08X %08X %d", r.item, r.under, r.n) then
+				table.insert(hit, r)
+			end
+		end
+		if #hit == 1 then
+			job.pass = 3
+			job.drop = { { g = hit[1].g, item = hit[1].item, n = hit[1].n } }
+			return
+		end
+		dbg(string.format("goods %s: %d stacks fit, nothing removed", job.what, #hit))
+	end
+	G.job = nil
+end
+
+-- ---- Every pack counts ------------------------------------------------------------------------
+-- Now and then the game puts a pack in your inventory while the package on the floor never shows it
+-- (not in a hand, not looted, still there: 5 of 21 grabs on 2026-12-22). So the packs you own are
+-- compared with the packages booked, and one that was missed is booked and taken off the floor.
+X.count = { base = nil :: number?, more = 0.0, less = 0.0, t = 0.0, fixed = 0, said = false }
+function X.count_tick(dt: number, T: any)
+	local C, S, N = X.count, T.S, T.N
+	C.t += dt
+	if C.t < 0.25 then
+		return
+	end
+	local step = C.t
+	C.t = 0.0
+	local me, b = T.player_ped(), T.me_bot()
+	if not S.active or S.state ~= "active" or me == nil or b == nil or b.dead or T.bot_role(b) ~= "raider" then
+		C.base, C.more, C.less = nil, 0.0, 0.0
+		return
+	end
+	if #X.goods.boxes == 0 or X.goods.job ~= nil or #X.goods.queue > 0 then -- the inventory is being read or cleaned
+		C.base = nil
+		return
+	end
+	local have, each, read = 0, {} :: { [string]: number }, 0 -- (asking for an item's total by its name always answers 0)
+	local function kids_of(guid: string, visit: (string, number, number, number) -> ()): boolean
+		local g, rec = buffer.create(32), buffer.create(128)
+		buffer.writestring(g, 0, guid)
+		local ok, got = N("INVENTORY::INVENTORY_GET_INVENTORY_ITEM", "i32,buf,buf,b->b", X.goods.inv, g, rec, false)
+		local kids = if ok and got == true then buffer.readu32(rec, 0x38) else -1
+		if kids < 0 or kids > 100 then
+			return false
+		end
+		for i = 0, kids - 1 do
+			local okc, gotc = N("INVENTORY::_INVENTORY_GET_INVENTORY_ITEM_CHILD", "i32,buf,i32,buf->b", X.goods.inv, g, i, rec)
+			if okc and gotc == true then
+				read += 1
+				visit(buffer.readstring(rec, 0, 16), buffer.readu32(rec, 0x10), buffer.readu32(rec, 0x30), buffer.readu32(rec, 0x38))
+			end
+		end
+		return true
+	end
+	for _, body in X.goods.boxes do
+		local bags = {} :: { string }
+		local fine = kids_of(body, function(guid, item, _, kids)
+			if X.BOXES[item] and kids > 0 then
+				table.insert(bags, guid)
+			end
+		end)
+		for _, bag in bags do
+			fine = kids_of(bag, function(_, item, n)
+				local label = X.GOODS[item]
+				if label ~= nil then
+					each[label] = (each[label] or 0) + n
+					have += n
+				end
+			end) and fine
+		end
+		if not fine then
+			return -- changed while it was read: next time
+		end
+	end
+	local booked = S.promptsMade + X.past
+	if C.base == nil then
+		C.base, C.each = have - booked, each
+		if not C.said then
+			C.said = true
+			T.dbg(string.format("pack count: the game says you carry %d (%d records)", have, read))
+		end
+		return
+	end
+	local off = have - booked - C.base
+	C.more = if off > 0 then C.more + step else 0.0
+	C.less = if off < 0 then C.less + step else 0.0
+	if off == 0 then
+		C.each = each
+	elseif C.less > 4.0 then -- a grab called off half-way (it counts), or packs taken away between rounds
+		C.base, C.each, C.less = have - booked, each, 0.0
+	elseif C.more > 1.5 then
+		C.more = 0.0
+		local mx, my, mz = T.coords(me)
+		local best, bd, spot = nil, T.CREDIT_RANGE, nil
+		for _, sp in S.lootSpots do
+			for _, h in sp.props do
+				local x, y, z = T.coords(h)
+				local label = T.label_of(h)
+				if x ~= nil and mx ~= nil and math.abs(z - mz) <= 3.0 and (each[label] or 0) > (C.each[label] or 0) then
+					local d = T.dist2d(mx, my, x, y)
+					if d < bd then
+						best, bd, spot = h, d, sp
+					end
+				end
+			end
+		end
+		if best == nil then -- goods from somewhere else: not the mode's
+			C.base, C.each = have - booked, each
+			return
+		end
+		C.fixed += 1
+		T.credit(b, spot, best, "seen in your inventory only")
+		if T.valid(best) then
+			T.delete_object(best, true)
+		end
+	end
+end
+
+-- ---- Self-looting test (tools/autoloot.sh) ------------------------------------------------------
+-- Loots with the game's own pickup: the mod holds the game's pickup control down from the inside
+-- (PAD::SET_CONTROL_VALUE_NEXT_FRAME, no key is sent to the window). Finds the control that works,
+-- takes packages until the bags are full, tries three more, then ends the match and looks what the
+-- game still holds. Only in loot practice, where you are alone.
+X.CONTROLS = { { 0xF2BB78BB, "F" } } -- learnt from a real press of F on a package (place 677 in the game's control table)
+X.past = 0 -- packages the game took beyond the limit
+X.auto = nil :: any
+function X.auto_start()
+	X.auto = { phase = "wait", t = 0.0, ctl = 1, found = 1, tries = 0, miss = 0, extra = 0, booked = 0, past = 0 }
+end
+function X.auto_tick(dt: number, T: any)
+	local A = X.auto
+	if A == nil then
+		return
+	end
+	local S, dbg, N = T.S, T.dbg, T.N
+	A.t += dt
+	if A.phase == "wait" then
+		if S.lootPlaced and A.t > 3.0 then
+			A.phase, A.t = "aim", 0.0
+		elseif A.t > 60.0 then
+			dbg("AUTOLOOT DONE: the practice never started")
+			X.auto = nil
+		end
+		return
+	end
+	if A.phase == "after" then -- the match is over: one look when the clean is through
+		if A.t > 6.0 and not A.looked then
+			A.looked = true
+			X.goods_do("look")
+		elseif A.t > 10.0 and X.goods.job == nil and #X.goods.queue == 0 then
+			dbg("AUTOLOOT DONE")
+			X.auto = nil
+		end
+		return
+	end
+	local me = T.player_ped()
+	if me == nil or not S.active then
+		dbg("AUTOLOOT DONE: stopped, no player or no match")
+		X.auto = nil
+		return
+	end
+	if A.phase == "aim" then -- stand by the nearest package, facing it
+		local mx, my, mz = T.coords(me)
+		local best, bd, bx, by, bz, spot = nil, math.huge, 0.0, 0.0, 0.0, nil
+		for _, sp in S.lootSpots do
+			for _, h in sp.props do
+				local hx, hy, hz = T.coords(h)
+				-- about a step away is best: right under your feet the game offers nothing
+				local off = if hx ~= nil and mx ~= nil then math.abs(T.dist2d(mx, my, hx, hy) - 0.9) else math.huge
+				if off < bd then
+					best, bd, bx, by, bz, spot = h, off, hx, hy, hz, sp
+				end
+			end
+		end
+		if best == nil or spot == nil then
+			dbg("AUTOLOOT: no package left")
+			A.phase, A.t = "end", 0.0
+			return
+		end
+		if bd > 0.6 and A.moved ~= best then -- out of reach: back to the marked spot
+			A.moved = best
+			T.set_ped_pos(me, spot.x, spot.y, spot.z)
+		end
+		pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", me, math.atan2(-(bx - mx), by - my) % (2.0 * math.pi))
+		A.booked, A.past, A.dist, A.dz = S.promptsMade, X.past, T.dist2d(mx, my, bx, by), bz - mz
+		A.at, A.last, A.sx, A.sy = { x = bx, y = by }, nil, A.sx or 1.0, A.sy or 1.0
+		A.phase, A.t = "turn", 0.0
+		return
+	end
+	if A.phase == "turn" then -- the camera onto the package, with the game's own look controls
+		local mx, my = T.coords(me)
+		local ok, pitch, _, yaw = N("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+		if not ok or type(yaw) ~= "number" or type(pitch) ~= "number" or mx == nil then
+			A.phase, A.t = "press", 0.0
+			return
+		end
+		local want = math.atan2(-(A.at.x - mx), A.at.y - my)
+		local ey = (want - yaw + math.pi) % (2.0 * math.pi) - math.pi
+		local ep = -0.55 - pitch
+		if (math.abs(ey) < 0.12 and math.abs(ep) < 0.15) or A.t > 4.0 then
+			if A.tries % 8 == 0 or A.found ~= nil then
+				dbg(string.format("AUTOLOOT SNAP aim%d (camera %.2f off sideways, %.2f up or down)", A.tries, ey, ep))
+			end
+			A.phase, A.t = "press", 0.0
+			return
+		end
+		if A.last == nil or A.t - A.last.t > 0.35 then -- turning the wrong way? the other way then
+			if A.last ~= nil then
+				if math.abs(ey) > math.abs(A.last.y) + 0.02 then
+					A.sx = -A.sx
+				end
+				if math.abs(ep) > math.abs(A.last.p) + 0.02 then
+					A.sy = -A.sy
+				end
+			end
+			A.last = { t = A.t, y = ey, p = ep }
+		end
+		pcall(N, "PAD::SET_CONTROL_VALUE_NEXT_FRAME", "i32,u32,f32->b", 0, 0xA987235F, math.clamp(ey * 1.2, -0.8, 0.8) * A.sx)
+		pcall(N, "PAD::SET_CONTROL_VALUE_NEXT_FRAME", "i32,u32,f32->b", 0, 0xD2047988, math.clamp(ep * 1.2, -0.8, 0.8) * A.sy)
+		return
+	end
+	local c = X.CONTROLS[A.found or A.ctl]
+	if A.phase == "press" then
+		if A.t > 0.1 and A.t < 0.6 then
+			pcall(N, "PAD::SET_CONTROL_VALUE_NEXT_FRAME", "i32,u32,f32->b", 0, c[1], 1.0)
+		end
+		local took, past = S.promptsMade > A.booked, X.past > A.past
+		if A.t < 3.2 and not took and not past then
+			return
+		end
+		if A.settle == nil then
+			A.settle = A.t + 1.2 -- let the grab finish
+		end
+		if A.t < A.settle then
+			return
+		end
+		A.settle = nil
+		A.tries += 1
+		local tracked, gone = 0, 0
+		for _, sp in S.lootSpots do
+			for _, h in sp.props do
+				if T.coords(h) ~= nil then
+					tracked += 1
+				else
+					gone += 1
+				end
+			end
+		end
+		local b = nil
+		for _, o in S.bots do
+			if o.isPlayer then
+				b = o
+			end
+		end
+		local full = b ~= nil and b.bag >= T.CFG.BAG_MAX * T.CFG.BAGS_PER_PLAYER
+		local fills = {}
+		for _, f in if b ~= nil then T.Icons.fills(b) else {} do
+			table.insert(fills, "$" .. tostring(f))
+		end
+		dbg(string.format("AUTOLOOT try %d: %s -> %s (package %.1f m off, %.1f m high) | bags %d [%s] | past the limit %d | packages left %d, vanished %d", A.tries, c[2],
+			if past then "TAKEN PAST THE LIMIT" elseif took then "taken" else "nothing", A.dist, A.dz, if b ~= nil then b.bags else -1, table.concat(fills, " "), X.past, tracked, gone))
+		if (took or past) and A.found == nil then
+			A.found = A.ctl
+			dbg("AUTOLOOT: the pickup control is " .. c[2])
+		end
+		A.phase, A.t = "aim", 0.0
+		if A.found == nil then
+			A.ctl += 1
+			if A.ctl > #X.CONTROLS then
+				dbg("AUTOLOOT: no control took a package")
+				A.phase = "end"
+			end
+		else
+			A.miss = if took or past then 0 else A.miss + 1
+			if A.wasFull then
+				A.extra += 1
+			end
+			A.wasFull = full
+			if A.extra >= 3 or (not full and A.miss >= 6) or A.tries > 130 then
+				A.phase = "end"
+			end
+		end
+		return
+	end
+	if A.phase == "end" then
+		if A.t < 1.0 then
+			return
+		end
+		X.goods_do("look")
+		A.phase, A.t = "count", 0.0
+		return
+	end
+	if A.phase == "count" and A.t > 5.0 then
+		dbg(string.format("AUTOLOOT: the mod counted %d package(s) and %d past the limit (%d of them only through the inventory); compare with the goods look above", S.promptsMade, X.past, X.count.fixed))
+		T.stop_match(true) -- bag off, goods removed
+		A.phase, A.t = "after", 0.0
+	end
+end
+
 function X.init(T: any)
+	X.T = T
 	local S = T.S
 	local CFG = T.CFG
 	local marks = T.marks
