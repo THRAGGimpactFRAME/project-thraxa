@@ -108,12 +108,16 @@ type Bot = {
 	veh: string?, -- vehicle handle (police car)
 	bag: number, -- money in this raider's bags (0..bags * BAG_MAX)
 	bags: number, -- bags this raider carries (0..BAGS_PER_PLAYER)
+	fill: { number }?, -- money in each of those bags (read it through Icons.fills)
 	takeT: number, -- bots: seconds toward the next package
 	spawn: { x: number, y: number, z: number },
 	escaped: boolean,
 	dead: boolean,
 	health: number, -- last seen health (first-hit detection)
 	entered: boolean, -- raider has entered the base zone (lock-in)
+	inZone: boolean?, -- police: this officer has been inside the 1 km zone (and may not leave it)
+	shotAt: number?, -- when this ped last fired (S.clock)
+	hitAt: number?, -- the player: when an enemy last hurt them (S.clock)
 	isPlayer: boolean, -- the human player's slot (never spawned/deleted)
 	blip: number?, -- moving map marker (coords blip refreshed each second)
 	target: string?, -- current combat target (re-task only when it changes)
@@ -250,6 +254,21 @@ local COL = { RED = 0x333FC632, WHITE = 0x41DD2EAF, YELLOW = 0x96085F9C, OBJECTI
 -- a custom map sprite + blip style (VISE game_ui; tested live: shows on the map, radar and in
 -- the world). One icon is baked per tick (the pixel loop is heavy); until then a plain marker.
 local Icons = {
+	fightOn = {} :: { number },
+	fightOff = {} :: { number },
+	fightNum = {} :: { { number } },
+	carNear = {} :: { [string]: boolean },
+	carTries = {} :: { [string]: number }, -- getaway car -> times put back on its wheels this round
+	landing = {} :: { [string]: { x: number, y: number, z: number, at: number, tries: number } }, -- loot still falling into place
+	lootResets = 0,
+	leftovers = {} :: { [string]: number }, -- packages already in a bag: their object goes at this time
+	hintT = 0.0,
+	kick = nil :: { h: string, x: number, y: number, n: number }?,
+	restZ = nil :: { [string]: number }?,
+	prey = nil :: Bot?, -- fight self-test: the weakened raider
+	fightAt = 0.0,
+	hpDrops = 0, -- times the player lost health (self-test)
+	firstHitBy = "", -- what started the police timer (log / self-test)
 	ui = require("game_ui"),
 	dd = require("debug_draw"), -- world lines on the VISE overlay (building outline while marking)
 	style = {} :: { [string]: number },
@@ -574,6 +593,57 @@ function Icons.closest_vehicle(x: number, y: number, z: number, r: number, model
 	return ok, v
 end
 
+-- Pitch and roll in degrees.
+function Icons.tilt(v: string): (number, number)
+	local ok, pitch, roll = N("ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", v, 2)
+	if ok and type(pitch) == "number" and type(roll) == "number" then
+		return math.deg(pitch), math.deg(roll)
+	end
+	return 0.0, 0.0
+end
+
+-- How high a vehicle's middle is above the ground under it (a getaway car on its wheels: 0.6 m;
+-- nil when the ground can't be read). IS_VEHICLE_ON_ALL_WHEELS says yes to a car hanging in the air.
+function Icons.height(v: string): number?
+	local x, y, z = coords(v)
+	if x == nil then
+		return nil
+	end
+	local gz, hit = WorldNav.resolve_ground_z(x, y, z, z, { fallback_heights = {}, use_approx_fallback = false })
+	return if hit then z - gz else nil
+end
+
+-- A vehicle upright, facing hd (radians), its wheels at ground height. The game runs no physics on a
+-- car far from the player, so it must be right already; Icons.settle lets it sink in once you are near.
+-- (SET_VEHICLE_ON_GROUND_PROPERLY right after the storage left cars tilted and asleep in the air.)
+function Icons.on_wheels(v: string, x: number, y: number, z: number, hd: number)
+	local gz, hit = WorldNav.resolve_ground_z(x, y, z, z, { fallback_heights = {}, use_approx_fallback = false })
+	pcall(N, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", v, false)
+	pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", v, x, y, if hit then gz + 0.03 else z, false, false, false, 0.0)
+	pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", v, hd % (2.0 * math.pi))
+	pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, -1.0)
+end
+
+-- Getaway cars you come near (40 m) for the first time: a push down wakes their physics.
+function Icons.settle(v: string)
+	local me = player_ped()
+	if me == nil or Icons.carNear[v] then
+		return
+	end
+	local px, py = coords(me)
+	local x, y = coords(v)
+	if px ~= nil and x ~= nil and dist2d(px, py, x, y) < 40.0 then
+		Icons.carNear[v] = true
+		pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, -1.0)
+	end
+end
+
+-- An object let go: it falls on whatever is under it (the push wakes it).
+function Icons.let_fall(h: string)
+	pcall(N, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, false)
+	pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, -1.0)
+end
+
 -- Call every tick until it returns the vehicle handle (nil while loading/pending).
 -- Set by the vehicle pool below: a kept vehicle of this model put on the spot (nil when none).
 type VpoolMade = (string, string) -> ()
@@ -892,7 +962,7 @@ local function unstash_vehicle(model: string, x: number, y: number, z: number, h
 		vstashed[v] = nil
 		if valid(v) and vehicle_model(v) == mk then
 			pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", v, x, y, z, false, false, false, 0.0)
-			pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", v, heading)
+			pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", v, math.rad(heading % 360.0)) -- radians: degrees are ignored
 			pcall(N, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", v, false)
 			pcall(N, "ENTITY::SET_ENTITY_VISIBLE", "h,b->", v, true)
 			pcall(N, "ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", v, false)
@@ -958,7 +1028,7 @@ vpoolHook.tick = function(mine: string?)
 			if vx ~= nil then
 				if math.abs(vx - w.lx) + math.abs(vy - w.ly) > 15.0 and v ~= mine then
 					pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", v, w.x, w.y, w.z, false, false, false, 0.0)
-					pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", v, w.hd)
+					pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", v, math.rad(w.hd % 360.0))
 					pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, 0.0)
 					dbg(string.format("pool: a kept vehicle jumped to %.0f,%.0f; put back on %.0f,%.0f", vx, vy, w.x, w.y))
 					w.lx, w.ly = w.x, w.y
@@ -1658,34 +1728,77 @@ end
 -- Bags: each holds BAG_MAX; a raider carries up to BAGS_PER_PLAYER; BAGS_PER_ROUND per round.
 -- A full bag stops taking goods; the next package opens a new bag if the raider and the round
 -- still have one to spare.
-local function bag_room(b: Bot): boolean
-	if b.bag + CFG.ITEM_VALUE <= b.bags * CFG.BAG_MAX then
-		return true
+
+-- What is in each bag. b.bag and b.bags are the totals; when they were set from outside (a new
+-- round, the self-test) the bags are filled again from the first one on.
+function Icons.fills(b: Bot): { number }
+	local f = b.fill or {}
+	local sum = 0
+	for _, m in f do
+		sum += m
 	end
-	return b.bags < CFG.BAGS_PER_PLAYER and S.bagsOut < CFG.BAGS_PER_ROUND
+	if #f ~= b.bags or sum ~= b.bag then
+		f = {}
+		local left = b.bag
+		for _ = 1, b.bags do
+			local m = math.min(left, CFG.BAG_MAX)
+			left -= m
+			table.insert(f, m)
+		end
+	end
+	b.fill = f
+	return f
 end
 
--- "bag 1 $20,000/$20,000 + bag 2 $5,000/$20,000" (or "no bag"), round bags left in brackets.
+-- The bag the next package goes into (nil: none of them has room for it).
+function Icons.open_bag(b: Bot): number?
+	for i, m in Icons.fills(b) do
+		if m + CFG.ITEM_VALUE <= CFG.BAG_MAX then
+			return i
+		end
+	end
+	return nil
+end
+
+local function bag_room(b: Bot): boolean
+	return Icons.open_bag(b) ~= nil or (b.bags < CFG.BAGS_PER_PLAYER and S.bagsOut < CFG.BAGS_PER_ROUND)
+end
+
+-- "bag 1 $20k/$20k + bag 2 $5k/$20k" (or "no bag"), round bags left in brackets.
 local function bags_text(b: Bot): string
+	local left = string.format(" (%d of %d bags left this round)", CFG.BAGS_PER_ROUND - S.bagsOut, CFG.BAGS_PER_ROUND)
 	if b.bags <= 0 then
-		return string.format("no bag (%d of %d bags left this round)", CFG.BAGS_PER_ROUND - S.bagsOut, CFG.BAGS_PER_ROUND)
+		return "no bag" .. left
 	end
 	local parts = {}
-	local left = b.bag
-	for i = 1, b.bags do
-		local m = if left > CFG.BAG_MAX then CFG.BAG_MAX else left
-		left -= m
+	for i, m in Icons.fills(b) do
 		table.insert(parts, string.format("bag %d $%dk/$%dk", i, m // 1000, CFG.BAG_MAX // 1000))
 	end
-	return table.concat(parts, " + ") .. string.format(" (%d of %d bags left this round)", CFG.BAGS_PER_ROUND - S.bagsOut, CFG.BAGS_PER_ROUND)
+	return table.concat(parts, " + ") .. left
 end
 
-local function bag_add(b: Bot) -- one package into the bags (bag_room checked by the caller)
-	if b.bag + CFG.ITEM_VALUE > b.bags * CFG.BAG_MAX then
+-- Why you can't take any more.
+function Icons.full_text(b: Bot): string
+	if b.bags >= CFG.BAGS_PER_PLAYER then
+		return string.format("Both bags full ($%dk): get out by the roof heli or 1 km away", b.bag // 1000)
+	elseif b.bags > 0 then
+		return string.format("Bag full ($%dk) and your team has no bag left: get out", b.bag // 1000)
+	end
+	return "Your team has no bag left this round"
+end
+
+local function bag_add(b: Bot): number -- one package into the bags (bag_room checked by the caller); which bag
+	local f = Icons.fills(b)
+	local i = Icons.open_bag(b)
+	if i == nil then
+		table.insert(f, 0)
+		i = #f
 		b.bags += 1
 		S.bagsOut += 1
 	end
+	f[i :: number] += CFG.ITEM_VALUE
 	b.bag += CFG.ITEM_VALUE
+	return i :: number
 end
 
 -- Bags dropped by raiders who died: any raider with a free hand picks one up by walking over it.
@@ -1718,15 +1831,12 @@ function Drops.clear()
 	Drops.list = {}
 end
 
--- A raider died: their bags fall where they lay (first bag filled first).
+-- A raider died: their bags fall where they lay, each with what was in it.
 function Drops.drop(b: Bot, x: number?, y: number?, z: number?)
 	if b.bags <= 0 then
 		return
 	end
-	local left = b.bag
-	for _ = 1, b.bags do
-		local m = if left > CFG.BAG_MAX then CFG.BAG_MAX else left
-		left -= m
+	for _, m in Icons.fills(b) do
 		if m > 0 and x ~= nil and y ~= nil and z ~= nil then
 			local ox = (#Drops.list % 3) * 0.6 - 0.6
 			table.insert(Drops.list, { x = x + ox, y = y, z = z, money = m, h = nil, blip = add_blip_at(x, y, z, COL.OBJECTIVE, 0.8, "bag"), created = false, t = 0.0 })
@@ -1735,7 +1845,7 @@ function Drops.drop(b: Bot, x: number?, y: number?, z: number?)
 			S.bagsOut -= 1 -- an empty bag is simply gone
 		end
 	end
-	b.bag, b.bags = 0, 0
+	b.bag, b.bags, b.fill = 0, 0, {}
 end
 
 function Drops.tick()
@@ -1777,6 +1887,7 @@ function Drops.tick()
 				d.t = -1.0
 				pcall(N, "ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", d.h, true, true)
 				pcall(N, "ENTITY::_PREVENT_ENTITY_INTERACTION", "h,b->", d.h, true) -- ours to pick up, not the game's
+				Icons.let_fall(d.h)
 				dbg("dropped bag object placed")
 			elseif S.clock - d.t > 6.0 then
 				d.t = -1.0
@@ -1797,13 +1908,14 @@ function Drops.tick()
 				for i = #Drops.list, 1, -1 do
 					local d = Drops.list[i]
 					if dist2d(x, y, d.x, d.y) <= Drops.PICKUP and math.abs(z - d.z) <= 2.5 then
+						table.insert(Icons.fills(b), d.money)
 						b.bags += 1
 						b.bag += d.money
 						Drops.remove_obj(d)
 						table.remove(Drops.list, i)
 						dbg(string.format("raider %s%d picked up a dropped bag ($%d): now %d bag(s), $%d", b.team, b.idx, d.money, b.bags, b.bag))
 						if b.isPlayer then
-							pcall(vise.subtitle.show, "Picked up a dropped bag", 2500)
+							pcall(vise.subtitle.show, string.format("Picked up a dropped bag ($%dk): you carry $%dk", d.money // 1000, b.bag // 1000), 2500)
 						end
 						break
 					end
@@ -1904,6 +2016,29 @@ end
 
 -- One goods prop at a time: create, then find it (VISE creation gives no handle).
 local function loot_props_tick()
+	-- Packages 2 s after they were let go: they stay where they landed, unless one fell through the
+	-- floor or flew off.
+	for h, l in Icons.landing do
+		if S.clock >= l.at then
+			local x, y, z = coords(h)
+			if x == nil or (dist2d(x, y, l.x, l.y) <= 2.0 and z > l.z - 2.5 and z < l.z + 0.8) then
+				Icons.landing[h] = nil
+			else
+				l.tries += 1
+				l.at = S.clock + 2.0
+				Icons.lootResets += 1
+				pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", h, l.x, l.y, l.z + 0.1, false, false, false, 0.0)
+				if l.tries < 3 then
+					Icons.let_fall(h)
+				else -- the floor under it won't hold it: resting on the measured floor instead
+					pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", h, l.x, l.y, l.z, false, false, false, 0.0)
+					pcall(N, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
+					Icons.landing[h] = nil
+				end
+				dbg(string.format("loot prop left its place (%.1f,%.1f,%.1f): put back, try %d", x, y, z, l.tries))
+			end
+		end
+	end
 	local job = propJobs[1]
 	if job == nil then
 		return
@@ -1928,7 +2063,8 @@ local function loot_props_tick()
 	local h = find_object(job.x, job.y, job.z, 1.0, taken_props(), mdl)
 	if h ~= nil then
 		pcall(N, "ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", h, true, true)
-		pcall(N, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", h, true)
+		Icons.let_fall(h)
+		Icons.landing[h] = { x = job.x, y = job.y, z = job.z, at = S.clock + 2.0, tries = 0 }
 		-- Born blocked: loot_tick opens it for raiders once the setup phase is over.
 		pcall(N, "ENTITY::_PREVENT_ENTITY_INTERACTION", "h,b->", h, true)
 		blockedNow[h] = true
@@ -2028,7 +2164,8 @@ local function living_role(role: string): number
 end
 
 local function task_combat(h: string, target: string)
-	pcall(N, "TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", h, target, 0, 16, 0, 0)
+	pcall(N, "PED::REGISTER_TARGET", "h,h,b->", h, target, true)
+	pcall(N, "TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", h, target, 0, 0, 0, 0)
 	pcall(N, "PED::SET_PED_KEEP_TASK", "h,b->", h, true)
 end
 
@@ -3165,39 +3302,66 @@ local function protect_empty_vehicles()
 			pcall(N, "ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", v, want)
 		end
 	end
-	-- Raider cars stand on their 4 wheels: an empty one that is tilted (on its side, on its nose)
-	-- or hanging above its mark in its first 20 s is put back level. SET_ENTITY_HEADING rebuilds
-	-- the car's rotation from the heading alone, so pitch and roll go back to 0.
+	-- Raider cars stand on their 4 wheels: an empty one that is tilted, or in its first 20 s has
+	-- is in the air or off its mark, is dropped back on its wheels.
+	-- GET_ENTITY_ROTATION and SET_ENTITY_HEADING use radians (measured in game).
 	for i, v in S.raiderCars do
 		local c = marks.car[i]
 		if c ~= nil and valid(v) and S.vehProtect[v] == true then
 			local untilT = S.carSettle[v]
 			if untilT == nil then
-				untilT = S.clock + 20.0
-				S.carSettle[v] = untilT
+				S.carSettle[v] = S.clock + 20.0
+				Icons.carNear[v] = nil
+				Icons.carTries[v] = -1 -- not dropped yet: it is, on the next look (a second out of the storage)
+				continue
 			end
-			local okr, pitch, roll = N("ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", v, 2)
+			if Icons.carTries[v] >= 0 then
+				Icons.settle(v)
+			end
+			local pitch, roll = Icons.tilt(v)
 			local vx, vy, vz = coords(v)
-			local tilted = okr and type(pitch) == "number" and type(roll) == "number" and (math.abs(pitch) > 25.0 or math.abs(roll) > 25.0)
+			local tilted = math.abs(pitch) > 25.0 or math.abs(roll) > 25.0
 			local early = S.clock <= untilT
-			local floating = early and vx ~= nil and type(vz) == "number" and vz > c.z + 1.2
-			if tilted or floating then
-				local hd = math.deg(c.h or 0.0)
+			local off = early and vx ~= nil and (Icons.carTries[v] < 0 or dist2d(vx, vy, c.x, c.y) > 2.0 or (Icons.height(v) or 0.6) > 0.9)
+			if (tilted or off) and Icons.carTries[v] < 12 then
+				local hd = c.h or 0.0
 				local tx, ty, tz = c.x, c.y, c.z
 				if not early and vx ~= nil then
 					local _, h0 = N("ENTITY::GET_ENTITY_HEADING", "h->f32", v)
-					hd = if type(h0) == "number" then math.deg(h0) else hd -- the game's heading is in radians
+					hd = if type(h0) == "number" then h0 else hd
 					tx, ty, tz = vx, vy, vz + 0.5 -- moved since: level it where it is
 				end
-				pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", v, tx, ty, tz, false, false, false, 0.0)
-				pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", v, hd)
-				pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", v, 0.0, 0.0, 0.0)
-				pcall(N, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32,b->b", v, true, 0, true)
+				Icons.on_wheels(v, tx, ty, tz, hd)
+				Icons.carTries[v] += 1
+				if Icons.carTries[v] == 0 then
+					continue -- the planned drop, not a repair
+				end
 				S.carFixes += 1
-				dbg(string.format("getaway car %d %s (pitch %s, roll %s, z %s vs mark %.1f): put back level on its wheels", i,
-					if tilted then "tilted" else "hanging in the air", tostring(pitch), tostring(roll), tostring(vz), c.z))
+				dbg(string.format("getaway car %d %s (pitch %.0f, roll %.0f, z %s vs mark %.1f): put back on its wheels", i,
+					if tilted then "tilted" else "in the air or off its mark", pitch, roll, tostring(vz), c.z))
 			end
 		end
+	end
+end
+
+-- How a bot fights: stands its ground, never flees, never loses its target, holds fire while a friend
+-- is in the way. Numbers for 1.0.2.1 from Kerosene's bodyguards (MIT, github.com/ACDevkit/Kerosene).
+Icons.fightOn = { 7, 43, 38, 42, 48, 50, 54, 23, 113, 17 } -- always fight, no fleeing, no flinching, may chase on foot
+Icons.fightOff = { 8, 15, 16, 19, 25, 64, 65, 76, 90, 122, 123, 124, 145, 161, 13, 22 } -- flee, overwhelmed, charge, arrest
+Icons.fightNum = { { 8, 0.0 }, { 7, 0.0 }, { 69, 0.0 }, { 12, 0.0 }, { 44, 2.0 }, { 48, -1.0 }, { 50, -1.0 }, { 55, 20.0 }, { 30, 80.0 } }
+function Icons.fighter(h: string, role: string)
+	pcall(N, "PED::SET_PED_COMBAT_ABILITY", "h,i32->", h, 2) -- professional
+	pcall(N, "PED::SET_PED_COMBAT_MOVEMENT", "h,i32->", h, if role == "guard" then 1 else 2) -- guards defend, the others advance
+	pcall(N, "PED::SET_PED_COMBAT_RANGE", "h,i32->", h, 2) -- far
+	pcall(N, "PED::SET_PED_TARGET_LOSS_RESPONSE", "h,i32->", h, 1) -- never loses its target
+	for _, id in Icons.fightOn do
+		pcall(N, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", h, id, true)
+	end
+	for _, id in Icons.fightOff do
+		pcall(N, "PED::SET_PED_COMBAT_ATTRIBUTES", "h,i32,b->", h, id, false)
+	end
+	for _, f in Icons.fightNum do
+		pcall(N, "PED::SET_COMBAT_FLOAT", "h,i32,f32->", h, f[1], f[2])
 	end
 end
 
@@ -3210,6 +3374,7 @@ local function equip_bot(b: Bot, h: string)
 	pcall(N, "PED::SET_PED_ACCURACY", "h,i32->", h, if role == "police" then 35 else 30)
 	pcall(N, "PED::SET_PED_KEEP_TASK", "h,b->", h, true)
 	pcall(N, "PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", "h,b->", h, true)
+	Icons.fighter(h, role)
 	-- Guns as game items, the first one in the hand; reserve ammo never runs out (they still reload).
 	local guns = CFG.GUNS[role] or CFG.GUNS.guard
 	for _, w in guns do
@@ -3339,6 +3504,16 @@ local function heli_spot(): (number, number, number)
 	return m.x + CFG.HELI_OFFSET.x, m.y + CFG.HELI_OFFSET.y, base_z() + CFG.HELI_OFFSET.z
 end
 
+-- High enough to be at the heli (a floor below it is not). Without a heli mark the planned height
+-- is only a guess, so the heli's real height counts as well.
+function Icons.at_heli_height(z: number): boolean
+	if #marks.heli > 0 then
+		return z >= S.heliPos.z - 1.5
+	end
+	local _, _, hz = coords(S.heli)
+	return z >= math.min(S.heliPos.z, if type(hz) == "number" then hz else S.heliPos.z) - 3.0
+end
+
 -- One escape helicopter per round, placed on the roof as the round starts.
 local function update_heli()
 	if S.heliSpawned then
@@ -3366,7 +3541,7 @@ local function update_raider_car()
 			-- Marks keep the game's heading (radians); get_vehicle takes degrees.
 			local car = get_vehicle(key, MODEL_RAIDER_CAR, c.x, c.y, c.z, math.deg(c.h or 0.0))
 			if car ~= nil then
-				pcall(N, "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", "h,b,i32,b->b", car, true, 0, true)
+				Icons.on_wheels(car, c.x, c.y, c.z, c.h or 0.0)
 				S.raiderCars[i] = car
 				S.raiderCarDone[i] = true
 			elseif vehicle_failed(key) then
@@ -3416,7 +3591,7 @@ local function tick_ai(dt: number)
 					pcall(N, "WEAPON::SET_CURRENT_PED_WEAPON", "h,u32,i32,i32,i32,i32,i32->", h, guns[1], 1, 0, 0, 0, 0)
 				end
 			end
-			local x, y = coords(h)
+			local x, y, z = coords(h)
 			if x ~= nil then
 				local d = dist2d(x, y, m.x, m.y)
 				if S.setupLeft > 0 and role ~= "police" then
@@ -3449,6 +3624,17 @@ local function tick_ai(dt: number)
 						end
 						move_bot_to(b, hx, hy, 7.5, dt)
 						if S.heli ~= nil and valid(S.heli) and dist2d(x, y, hx, hy) <= 8.0 then
+							if not Icons.at_heli_height(z) then -- bots can't climb stairs: lift them to the roof
+								local lx, ly = hx, hy
+								for k = 0, 7 do
+									local tx, ty = circle_point(hx, hy, 3.0, k * 45)
+									if in_outline(tx, ty) then
+										lx, ly = tx, ty
+										break
+									end
+								end
+								pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", h, lx, ly, S.heliPos.z, false, false, false, 0.0)
+							end
 							b.escaped = true
 							S.roundBanked[S.raiderTeam] += b.bag
 						end
@@ -3459,8 +3645,8 @@ local function tick_ai(dt: number)
 						end
 						move_bot_to(b, spot.x, spot.y, 6.0, dt)
 						if dist2d(x, y, spot.x, spot.y) <= 2.5 then
-							if #marks.loot > 0 then -- bots can't climb stairs: lift them to the loot's floor
-								pcall(N, "ENTITY::SET_ENTITY_COORDS", "h,v3,b,b,b,f32->", h, spot.x, spot.y, spot.z, false, false, false, 0.0)
+							if #marks.loot > 0 and math.abs(z - spot.z) > 1.8 then -- bots can't climb stairs: lift them to the loot's floor
+								set_ped_pos(h, spot.x, spot.y, spot.z)
 							end
 							b.takeT += dt
 							if b.takeT >= CFG.BOT_TAKE_SECONDS then
@@ -3964,7 +4150,10 @@ local function credit(b: Bot, sp: LootSpot, h: string, how: string)
 		dbg(string.format("a %s went past the limit (%s): not counted", label, how))
 		return
 	end
-	bag_add(b)
+	local used = bag_add(b)
+	if valid(h) then -- the game's pickup may be called off half-way: the package is in the bag, so its object goes
+		Icons.leftovers[h] = S.clock + 2.5
+	end
 	if b.isPlayer then
 		S.cash.takeT = S.clock
 		Drops.bag_diag(label .. " taken")
@@ -3972,9 +4161,12 @@ local function credit(b: Bot, sp: LootSpot, h: string, how: string)
 	sp.left -= 1
 	S.pot -= CFG.ITEM_VALUE
 	S.promptsMade += 1 -- packages booked (self-test)
-	-- No money counter of our own: the game shows its own bag. Only say when no bag has room left.
-	if not bag_room(b) then
-		pcall(vise.subtitle.show, "Bags full: get out by the roof heli or 1 km away", 3000)
+	-- The game shows no bag for these goods (its carry slots stay 0), so the mode says what is where.
+	if b.isPlayer then
+		local m = Icons.fills(b)[used]
+		local line = string.format("%s in bag %d: $%dk of $%dk%s", label, used, m // 1000, CFG.BAG_MAX // 1000,
+			if m + CFG.ITEM_VALUE > CFG.BAG_MAX then " (full)" else "")
+		pcall(vise.subtitle.show, if bag_room(b) then line else Icons.full_text(b), 3000)
 	end
 	dbg(string.format("took %s (%s): %d bag(s), $%d, pot $%d, bags this round %d/%d", label, how, b.bags, b.bag, S.pot, S.bagsOut, CFG.BAGS_PER_ROUND))
 end
@@ -4038,6 +4230,23 @@ local function loot_tick(dt: number)
 			end
 		end
 	end
+	for h, at in Icons.leftovers do
+		if S.clock >= at then
+			Icons.leftovers[h] = nil
+			if valid(h) then
+				delete_object(h)
+			end
+		end
+	end
+	-- Standing at the goods with no room: say why nothing can be taken (every 6 s).
+	if raider and b ~= nil and S.setupLeft <= 0 and mx ~= nil and not allow and S.pot >= CFG.ITEM_VALUE and S.clock - Icons.hintT >= 6.0 then
+		for _, sp in S.lootSpots do
+			if sp.left > 0 and dist2d(mx, my, sp.x, sp.y) <= PROMPT_RANGE and math.abs(mz - sp.z) <= 2.5 then
+				Icons.hintT = S.clock
+				pcall(vise.subtitle.show, Icons.full_text(b), 3000)
+			end
+		end
+	end
 	local up = 0
 	for _, sp in S.lootSpots do
 		local i = #sp.props
@@ -4053,8 +4262,12 @@ local function loot_tick(dt: number)
 					hm = { x = hx, y = hy, z = hz }
 					home[h] = hm
 				end
+				-- Goods have physics: one that is kicked or rolls moves a little per tick and stays loot.
+				-- Picked up: in someone's hand, or gone from its place in one tick.
 				if hm ~= nil and hx ~= nil and (dist2d(hx, hy, hm.x, hm.y) > 1.2 or math.abs(hz - hm.z) > 1.2) then
 					why = "picked up"
+				elseif ask("ENTITY::IS_ENTITY_ATTACHED_TO_ANY_PED", "h->b", h) then
+					why = "in a hand"
 				elseif ask("ENTITY::_IS_ENTITY_FULLY_LOOTED", "h->b", h) then
 					why = "looted"
 				elseif me ~= nil then
@@ -4063,6 +4276,9 @@ local function loot_tick(dt: number)
 						why = "being looted"
 					end
 				end
+			end
+			if why == "" and hm ~= nil and hx ~= nil then
+				hm.x, hm.y, hm.z = hx, hy, hz
 			end
 			if why ~= "" then
 				local near = hm ~= nil and mx ~= nil and dist2d(mx, my, hm.x, hm.y) <= CREDIT_RANGE and math.abs(mz - hm.z) <= 3.0
@@ -4122,11 +4338,15 @@ local function clear_round_entities()
 		b.veh = nil
 		b.bag = 0
 		b.bags = 0
+		b.fill = {}
 		b.takeT = 0.0
 		b.escaped = false
 		b.dead = false
 		b.health = -1
 		b.entered = false
+		b.inZone = nil
+		b.hitAt = nil
+		b.shotAt = nil
 		b.blip = nil
 		b.target = nil
 		b.last = nil
@@ -4154,6 +4374,8 @@ local function clear_round_entities()
 	propJobs = {}
 	loot_reset(false)
 	propLabel = {}
+	Icons.landing = {}
+	Icons.leftovers = {}
 	for _, sp in S.lootSpots do
 		for _, h in sp.props do
 			delete_object(h)
@@ -4368,6 +4590,61 @@ local function end_round(reason: string)
 	S.stateClock = 0.0
 end
 
+-- First real hit (starts the police timer): a hit by someone of another team, deadly or not.
+-- The game's own damage record was never seen to name an attacker in tests, so an enemy who fired in
+-- the last 1.5 s, or stands within reach (melee), counts too. A fall or a bump alone has neither.
+-- how = "hit" | "death".
+function Icons.enemy_hit(b: Bot, h: string): boolean
+	if b.hitAt ~= nil and S.clock - b.hitAt <= 1.0 then
+		return true -- the player: seen by protect_player_from_team, which clears the game's record
+	end
+	local role = bot_role(b)
+	local x, y, z = coords(h)
+	for _, o in S.bots do
+		local oh = o.handle
+		if o ~= b and oh ~= nil and bot_role(o) ~= role and valid(oh) then
+			if (o.shotAt ~= nil and S.clock - o.shotAt <= 1.5)
+				or ask("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY", "h,h,b,b->b", h, oh, true, true) then
+				return true
+			end
+			local ox, oy, oz = coords(oh)
+			if not o.dead and x ~= nil and ox ~= nil and dist2d(x, y, ox, oy) <= 2.5 and math.abs(z - oz) <= 2.0 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Every frame until the first hit: who is firing (a single shot is too short for the status step).
+function Icons.watch_shots()
+	if S.state ~= "active" or (S.firstHit and Icons.fightAt == 0.0) then
+		return
+	end
+	for _, b in S.bots do
+		local h = b.handle
+		if h ~= nil and not b.dead and ask("PED::IS_PED_SHOOTING", "h->b", h) then
+			b.shotAt = S.clock
+		end
+	end
+end
+
+function Icons.first_hit(b: Bot, h: string, how: string)
+	if S.firstHit or not valid(h) then
+		return
+	end
+	if S.setupLeft > 0 then
+		pcall(N, "ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY", "h->", h) -- setup hits never count, not even later
+		b.hitAt = nil
+	elseif Icons.enemy_hit(b, h) then
+		S.firstHit = true
+		S.policeTimer = 0.0
+		S.roundTag = "FIRST HIT — police dispatch in 60 s"
+		Icons.firstHitBy = string.format("%s %s%d", how, b.team, b.idx)
+		dbg("first hit: " .. Icons.firstHitBy)
+	end
+end
+
 local function clamp_to_radius(h: string, x: number, y: number, z: number, r: number)
 	local m = CFG.MOTEL
 	local d = dist2d(x, y, m.x, m.y)
@@ -4443,6 +4720,7 @@ local function status_tick(dt: number)
 		if h ~= nil and not b.dead and not b.escaped then
 			if not valid(h) or ask("ENTITY::IS_ENTITY_DEAD", "h->b", h) then
 				b.dead = true
+				Icons.first_hit(b, h, "death") -- a first shot that kills counts too
 				dbg(string.format("bot %s%d died (%s): %d bag(s), $%d", b.team, b.idx, bot_role(b), b.bags, b.bag))
 				if b.bags > 0 then
 					local dx, dy, dz = coords(h)
@@ -4464,10 +4742,8 @@ local function status_tick(dt: number)
 			else
 				local ok, hp = N("ENTITY::GET_ENTITY_HEALTH", "h->i32", h)
 				if ok and type(hp) == "number" then
-					if b.health >= 0 and hp < b.health and not S.firstHit and S.setupLeft <= 0 then
-						S.firstHit = true
-						S.policeTimer = 0.0
-						S.roundTag = "FIRST HIT — police dispatch in 60 s"
+					if b.health >= 0 and hp < b.health then
+						Icons.first_hit(b, h, "hit")
 					end
 					b.health = hp
 				end
@@ -4478,7 +4754,7 @@ local function status_tick(dt: number)
 					local role = bot_role(b)
 					if role == "raider" then
 						local inside = if bldg_ready() then in_building(x, y, z) else d <= CFG.BASE_RADIUS
-						if S.guardsDead and b.isPlayer and S.heli ~= nil and valid(S.heli) and dist2d(x, y, S.heliPos.x, S.heliPos.y) <= 12.0 then
+						if S.guardsDead and b.isPlayer and S.heli ~= nil and valid(S.heli) and Icons.at_heli_height(z) and dist2d(x, y, S.heliPos.x, S.heliPos.y) <= 12.0 then
 							b.escaped = true -- player reached the helicopter
 							S.roundBanked[S.raiderTeam] += b.bag
 						elseif S.guardsDead and d > CFG.POLICE_ZONE then
@@ -4528,8 +4804,12 @@ local function status_tick(dt: number)
 						elseif d > CFG.BASE_RADIUS + 2.0 then
 							clamp_to_radius(h, x, y, z, CFG.BASE_RADIUS)
 						end
-					elseif role == "police" and S.policeInZone and d > CFG.POLICE_ZONE then
-						clamp_to_radius(h, x, y, z, CFG.POLICE_ZONE - 2.0)
+					elseif role == "police" then -- each officer from the moment they are in
+						if d <= CFG.POLICE_ZONE then
+							b.inZone = true
+						elseif b.inZone then
+							clamp_to_radius(h, x, y, z, CFG.POLICE_ZONE - 2.0)
+						end
 					end
 				end
 			end
@@ -4804,10 +5084,14 @@ local function protect_player_from_team()
 		return
 	end
 	if myHp > 0 and hp < myHp and hp > 0 then
+		Icons.hpDrops += 1
 		local myRole = ""
 		for _, b in S.bots do
 			if b.isPlayer then
 				myRole = bot_role(b)
+				if Icons.enemy_hit(b, me) then -- noted before the game's record is cleared below
+					b.hitAt = S.clock
+				end
 			end
 		end
 		for _, b in S.bots do
@@ -4992,10 +5276,14 @@ local function st_cars_at_marks(tag: string)
 			st_log(near, string.format("%sgetaway car %d at its mark", tag, i))
 			local rc = S.raiderCars[i]
 			if rc ~= nil and valid(rc) then
-				local okr, pitch, roll = N("ENTITY::GET_ENTITY_ROTATION", "h,i32->v3", rc, 2)
-				local level = okr and type(pitch) == "number" and type(roll) == "number" and math.abs(pitch) < 20.0 and math.abs(roll) < 20.0
-				st_log(level, string.format("%sgetaway car %d stands level on its wheels (pitch %s, roll %s; level fixes so far %d)", tag, i,
-					if type(pitch) == "number" then string.format("%.0f", pitch) else "?", if type(roll) == "number" then string.format("%.0f", roll) else "?", S.carFixes))
+				local pitch, roll = Icons.tilt(rc)
+				local up = Icons.height(rc)
+				local level = math.abs(pitch) < 20.0 and math.abs(roll) < 20.0 and up ~= nil and up < 0.9
+				local _, hd = N("ENTITY::GET_ENTITY_HEADING", "h->f32", rc)
+				local turn = math.abs(((if type(hd) == "number" then hd else 99.0) - (c.h or 0.0) + math.pi) % (2.0 * math.pi) - math.pi)
+				st_log(turn < 0.35, string.format("%sgetaway car %d faces the way it was marked (%.0f degrees off)", tag, i, math.deg(turn)))
+				st_log(level, string.format("%sgetaway car %d stands level on its wheels (%.2f m over the ground, pitch %s, roll %s; level fixes so far %d)", tag, i,
+					up or -1.0, string.format("%.0f", pitch), string.format("%.0f", roll), S.carFixes))
 			end
 		end
 	end
@@ -5325,7 +5613,17 @@ local function selftest_tick(dt: number)
 						target = b.handle
 					end
 				end
+			elseif st.fv == 3 then -- a raider bot beside you dies in one blow while the guard fires
+				pcall(N, "ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", me, true)
+				Icons.prey = nil
+				for _, b in S.bots do
+					if Icons.prey == nil and bot_role(b) == "raider" and not b.isPlayer and not b.dead and b.handle ~= nil and valid(b.handle) then
+						Icons.prey = b
+					end
+				end
 			end
+			Icons.fightAt = S.clock
+			Icons.hpDrops = 0
 			do -- what the guard holds (weapon natives: layouts read from the game's code)
 				local wb = buffer.create(16)
 				local okw, got = N("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", h, wb, 0, false)
@@ -5344,6 +5642,12 @@ local function selftest_tick(dt: number)
 				set_ped_pos(target, sp.x, sp.y - 1.2, sp.z)
 			elseif px ~= nil then
 				set_ped_pos(h, px + 2.5, py, pz)
+				local prey = Icons.prey
+				if st.fv == 3 and prey ~= nil and prey.handle ~= nil then
+					set_ped_pos(prey.handle, px, py + 4.0, pz)
+					pcall(N, "ENTITY::FREEZE_ENTITY_POSITION", "h,b->", prey.handle, true)
+					pcall(N, "ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY", "h->", prey.handle)
+				end
 			end
 			pcall(N, "TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", h, false, false)
 			pcall(N, "TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", h, target, 0, st.fflags, 0, 0)
@@ -5359,6 +5663,12 @@ local function selftest_tick(dt: number)
 	elseif st.step == 82 then -- watch the guard for 8 s
 		local h = st.bot
 		local tg = st.ftarget or me
+		if st.fv == 3 and Icons.prey ~= nil and not Icons.prey.dead then
+			S.firstHit, S.policeTimer, Icons.firstHitBy = false, -1.0, "" -- only the deadly blow is wanted
+			if st.t > 1.0 and Icons.prey.handle ~= nil and h ~= nil and valid(h) and ask("PED::IS_PED_SHOOTING", "h->b", h) then
+				pcall(N, "ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->", Icons.prey.handle, 0, ZERO16, false, false)
+			end
+		end
 		if me ~= nil then -- not invincible in the fight test: keep your health topped up
 			pcall(N, "ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->", me, st.fc0, ZERO16, false, false)
 		end
@@ -5406,18 +5716,28 @@ local function selftest_tick(dt: number)
 				rel, lvl = r or -1, w or -1
 				hx = coords(h)
 			end
-			local names = { "guard vs you", "guard vs a raider bot (known: the game does not start bot-vs-bot fights yet)" }
+			local names = { "guard vs you", "guard vs a raider bot (known: the game does not start bot-vs-bot fights yet)", "guard vs you, a raider beside you dies" }
 			local n = math.max(fc[1] or 0, 1)
 			st_log(if st.fv == 1 then (fc[3] or 0) > 0 and (fc[2] or 0) * 2 > n else nil, string.format("armed guard fires: %d %s: samples %d, in combat with its target %d%%, shooting %d%%, damaged target %s, sees target %d%%, relationship guard->target %s, wanted %s, guard alive %s",
 				st.fv, names[st.fv] or "?", fc[1] or 0, math.floor((fc[2] or 0) * 100 / n), math.floor((fc[3] or 0) * 100 / n), tostring((fc[4] or 0) > 0),
 				math.floor((fc[5] or 0) * 100 / n), tostring(rel), tostring(lvl), tostring(hx ~= nil)))
+			if st.fv == 1 then
+				local pb = st_player_bot()
+				local seen = pb ~= nil and pb.hitAt ~= nil and pb.hitAt >= Icons.fightAt
+				st_log(if Icons.hpDrops > 0 then seen else nil, string.format("a guard's shot at you is seen as an enemy hit: %s (you lost health %d times)", tostring(seen), Icons.hpDrops))
+			elseif st.fv == 3 then
+				local prey = Icons.prey
+				local died = prey ~= nil and prey.dead
+				st_log(if died then string.sub(Icons.firstHitBy, 1, 5) == "death" and S.firstHit else nil,
+					string.format("a raider killed in one blow under fire starts the police timer (first hit: '%s'; died %s)", Icons.firstHitBy, tostring(died)))
+			end
 			st.fv += 1
 			if h ~= nil and valid(h) then
 				local okc, cur = N("PED::GET_CURRENT_TARGET_FOR_PED", "h->h", h)
 				dbg(string.format("fight test %d: guard's current target is the %s", st.fv,
 					if okc and cur == st.ftarget then "chosen one" elseif okc and cur == me then "player" elseif okc and valid(cur) then "someone else" else "none (" .. tostring(okc) .. ")"))
 			end
-			if st.fv <= 2 and h ~= nil and valid(h) then
+			if st.fv <= 3 and h ~= nil and valid(h) then
 				st.step, st.t = 81, 0.0
 			else
 				if me ~= nil then
@@ -5478,6 +5798,46 @@ local function selftest_tick(dt: number)
 				st_teleport(sp.x + 0.8, sp.y, sp.z)
 			end
 		end
+		if st.t > 1.5 and sp ~= nil and Icons.restZ == nil then
+			local rest: { [string]: number } = {}
+			Icons.restZ = rest
+			for _, h in sp.props do
+				local _, _, hz = coords(h)
+				rest[h] = if type(hz) == "number" then hz else 0.0
+				pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, -1.0)
+			end
+		end
+		if st.t > 2.0 and sp ~= nil and me ~= nil and Icons.kick == nil and #sp.props > 1 then
+			local h = sp.props[#sp.props]
+			local hx, hy = coords(h)
+			if hx ~= nil then -- a kick: it slides away and must not count as taken
+				if Icons.restZ ~= nil then
+					Icons.restZ[h] = nil
+				end
+				Icons.kick = { h = h, x = hx, y = hy, n = S.promptsMade }
+				pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 4.0, 0.0, 2.0)
+			end
+		end
+		if st.t > 3.8 and st.takes == 0 and Icons.kick ~= nil and Icons.kick.n >= 0 then
+			local k = Icons.kick
+			local hx, hy = coords(k.h)
+			local far = if hx ~= nil then dist2d(hx, hy, k.x, k.y) else -1.0
+			local same = S.promptsMade == k.n
+			st_log(if same and far <= 1.2 then nil else same and far > 1.2, string.format("a kicked package slides %.1f m and is not counted as taken (booked %d)", far, S.promptsMade - k.n))
+			k.n = -1
+			-- Two half-full bags stay two bags, and each has its own limit.
+			local out0 = S.bagsOut
+			local t = table.clone(S.bots[1])
+			t.isPlayer, t.bag, t.bags, t.fill = false, 15000, 2, { 10000, 5000 }
+			local a, a2, a3 = bag_add(t), bag_add(t), bag_add(t)
+			local f = Icons.fills(t)
+			st_log(a == 1 and a2 == 1 and a3 == 2 and f[1] == 20000 and f[2] == 10000 and S.bagsOut == out0,
+				string.format("half-full bags are filled one by one: $%d + $%d (want $20000 + $10000), new bags %d", f[1] or -1, f[2] or -1, S.bagsOut - out0))
+			bag_add(t)
+			bag_add(t)
+			st_log(not bag_room(t) and t.bag == 40000 and t.bags == 2, string.format("two full bags take nothing more: %d bags, $%d", t.bags, t.bag))
+			S.bagsOut = out0
+		end
 		if st.t > 3.0 and not st.promptChecked then
 			st.promptChecked = true
 			local props = 0
@@ -5508,7 +5868,17 @@ local function selftest_tick(dt: number)
 						lowest, highest = math.min(lowest, hz), math.max(highest, hz)
 					end
 				end
-				st_log(lowest >= sp.z - 1.35 and highest <= sp.z - 0.25, string.format("packages at that spot rest between z %.2f and %.2f (floor about %.2f)", lowest, highest, sp.z - 1.0))
+				st_log(lowest >= sp.z - 3.5 and highest <= sp.z - 0.25, string.format("packages at that spot rest between z %.2f and %.2f (floor about %.2f)", lowest, highest, sp.z - 1.0))
+				local fell, n = 0.0, 0
+				for _, h in sp.props do
+					local _, _, hz = coords(h)
+					local z0 = (Icons.restZ or {})[h]
+					if type(hz) == "number" and z0 ~= nil then
+						fell = math.max(fell, z0 - hz)
+						n += 1
+					end
+				end
+				st_log(n > 0 and fell < 0.1, string.format("no package floats: pushed down, the %d packages fell %.2f m at most (%d put back)", n, fell, Icons.lootResets))
 			end
 			dbg("SELFTEST SNAP prompts")
 		end
@@ -5607,9 +5977,9 @@ local function selftest_tick(dt: number)
 			st.bot = nil
 			Drops.botsOff = false
 			if st.quick then
-				stop_match(true)
-				st_log(nil, "quick test: match ended after the bags")
-				st.step, st.t = 9, 0.0
+				st_log(nil, "quick test: last, the getaway cars")
+				st.takes = 0
+				st.step, st.t = 74, 9.0
 				return
 			end
 			local rx, ry, rz = st_roof_spot()
@@ -5620,6 +5990,49 @@ local function selftest_tick(dt: number)
 		if st.t > 2.5 then
 			local x, y, z = coords(me or "")
 			st_log(x ~= nil and not on_roof(x, y, z or 0), string.format("raider (you) kept off the roof while guards live (now z %.1f)", z or 0))
+			-- First hit: a guard loses health with no attacker (a fall): must not count.
+			S.firstHit, S.policeTimer, Icons.firstHitBy = false, -1.0, ""
+			st.bot = nil
+			for _, b in S.bots do
+				local h = b.handle
+				if st.bot == nil and not b.isPlayer and not b.dead and bot_role(b) == "guard" and h ~= nil and valid(h) then
+					st.bot = h
+					local _, hp = N("ENTITY::GET_ENTITY_HEALTH", "h->i32", h)
+					pcall(N, "ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY", "h->", h)
+					pcall(N, "ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->", h, math.max((if type(hp) == "number" then hp else 200) - 20, 1), ZERO16, false, false)
+				end
+			end
+			st.step, st.t = 50, 0.0
+		end
+	elseif st.step == 50 then
+		if st.t > 1.0 then
+			local tag, near = "?", false
+			for _, b in S.bots do
+				if st.bot ~= nil and b.handle == st.bot then
+					tag = b.team .. b.idx
+					near = Icons.enemy_hit(b, st.bot)
+				end
+			end
+			st_log(if near then nil else tag ~= "?" and Icons.firstHitBy ~= "hit " .. tag, string.format("guard %s hurt by nobody does not start the police timer (first hit: '%s'; an enemy near or firing: %s)", tag, Icons.firstHitBy, tostring(near)))
+			-- ...then that guard dies in one blow right beside you (an enemy within reach).
+			S.firstHit, S.policeTimer, Icons.firstHitBy = false, -1.0, ""
+			local px, py, pz = coords(me or "")
+			if st.bot ~= nil and me ~= nil and px ~= nil then
+				set_ped_pos(st.bot, px + 1.2, py, pz)
+				pcall(N, "ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->", st.bot, 0, me, false, false)
+			end
+			st.step, st.t = 51, 0.0
+		end
+	elseif st.step == 51 then
+		if st.t > 1.0 then
+			local tag = "?"
+			for _, b in S.bots do
+				if st.bot ~= nil and b.handle == st.bot and b.dead then
+					tag = b.team .. b.idx
+				end
+			end
+			st_log(S.firstHit and Icons.firstHitBy == "death " .. tag, string.format("guard %s killed in one blow starts the police timer (first hit: '%s')", tag, Icons.firstHitBy))
+			st.bot = nil
 			st.step, st.t = 5, 0.0
 		end
 	elseif st.step == 5 then -- police: fake the first hit and skip the 60 s wait
@@ -5679,8 +6092,100 @@ local function selftest_tick(dt: number)
 				end
 			end
 			st_log(nil, string.format("killed %d guards before ending round 1", killed))
-			end_round("forced")
-			st.step, st.t = 8, 0.0
+			-- Police zone: an officer who has not been in it yet may stand outside it.
+			st.bot = nil
+			local inside = 0
+			for _, b in S.bots do
+				local h = b.handle
+				if b.team == "P" and not b.dead and h ~= nil and valid(h) then
+					inside += if b.inZone then 1 else 0
+					if st.bot == nil then
+						st.bot = h
+						b.inZone = nil
+						set_ped_pos(h, CFG.MOTEL.x + 1015.0, CFG.MOTEL.y, base_z() + 30.0)
+					end
+				end
+			end
+			st_log(inside == alive, string.format("officers marked as in the police zone: %d of %d", inside, alive))
+			st.step, st.t = 70, 0.0
+		end
+	elseif st.step == 70 or st.step == 71 then
+		if st.t > 0.6 then
+			local x, y = coords(st.bot or "")
+			local d = if x ~= nil then dist2d(x, y, CFG.MOTEL.x, CFG.MOTEL.y) else -1.0
+			if st.step == 70 then
+				st_log(d > CFG.POLICE_ZONE, string.format("officer not in the zone yet is left alone outside it (%.0f m)", d))
+				for _, b in S.bots do
+					if st.bot ~= nil and b.handle == st.bot then
+						b.inZone = true
+					end
+				end
+				st.step, st.t = 71, 0.0
+			else
+				st_log(d >= 0 and d <= CFG.POLICE_ZONE, string.format("officer who was in the zone is put back into it (%.0f m)", d))
+				st.bot = nil
+				-- Heli: a floor below it, guards "dead": no escape.
+				S.guardsDead = true
+				local hx, hy, hz = heli_spot()
+				st_teleport(hx - 2.5, hy + 2.5, hz - 5.0)
+				st.step, st.t = 72, 0.0
+			end
+		end
+	elseif st.step == 72 then
+		if st.t > 1.0 then
+			local pb = st_player_bot()
+			local _, _, z = coords(me or "")
+			st_log(pb ~= nil and not pb.escaped, string.format("under the heli (z %.1f, heli %.1f) you have not escaped", z or 0, S.heliPos.z))
+			local rx, ry, rz = st_roof_spot()
+			st_teleport(rx, ry, rz)
+			st.step, st.t = 73, 0.0
+		end
+	elseif st.step == 73 then
+		if st.t > 1.0 then
+			local pb = st_player_bot()
+			local _, _, z = coords(me or "")
+			st_log(pb ~= nil and pb.escaped, string.format("on the roof at the heli (z %.1f) you have escaped", z or 0))
+			st.takes = 0
+			st.step, st.t = 74, 9.0
+		end
+	elseif st.step == 74 then -- a picture of each getaway car, taken from where the camera looks
+		if st.t > 4.0 then
+			st.takes += 1
+			local c = marks.car[st.takes]
+			if c ~= nil and st.takes <= CFG.RAIDER_CARS then
+				local okr, _, _, yaw = N("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+				local a = if okr and type(yaw) == "number" then yaw else 0.0
+				st_teleport(c.x + math.sin(a) * 5.0, c.y - math.cos(a) * 5.0, c.z + 0.5)
+				st.t = 0.0
+				st.promptChecked = false
+			elseif st.takes == CFG.RAIDER_CARS + 1 and not st.quick then -- the heli on the roof as well
+				st_teleport(S.heliPos.x + 5.0, S.heliPos.y, S.heliPos.z + 0.5)
+				st.t = 0.0
+				st.promptChecked = false
+			else
+				local hz = if S.heli ~= nil then Icons.height(S.heli) else nil
+				st_log(nil, string.format("heli %.2f m over the roof", hz or -1.0))
+				if st.quick then
+					stop_match(true)
+					st.step, st.t = 9, 0.0
+					return
+				end
+				end_round("forced")
+				st.step, st.t = 8, 0.0
+			end
+		elseif st.t > 2.5 and not st.promptChecked then
+			st.promptChecked = true
+			local rc = S.raiderCars[st.takes]
+			if rc ~= nil and valid(rc) then
+				local up = Icons.height(rc)
+				local pitch, roll = Icons.tilt(rc)
+				local mx, my = coords(me or "")
+				local rx, ry = coords(rc)
+				local away = if mx ~= nil and rx ~= nil then dist2d(mx, my, rx, ry) else 999.0
+				st_log(if away < 15.0 then up ~= nil and up < 0.8 and math.abs(pitch) < 15.0 and math.abs(roll) < 15.0 else nil,
+					string.format("%.0f m from getaway car %d: on the ground (%.2f m, pitch %.0f, roll %.0f)", away, st.takes, up or -1.0, pitch, roll))
+			end
+			dbg("SELFTEST SNAP car" .. tostring(st.takes))
 		end
 	elseif st.step == 8 then -- round 2: the player is a guard now
 		if S.state == "active" and S.round == 2 then
@@ -5721,7 +6226,7 @@ local function selftest_tick(dt: number)
 					st.takes = -k
 					st_teleport(sp.x, sp.y, sp.z)
 					if me ~= nil then
-						pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", me, (k * 97) % 360)
+						pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", me, math.rad((k * 97) % 360))
 					end
 					st.bot = nil
 				elseif sp ~= nil and st.bot == nil and (st.t - 4.0) % 2.8 > 1.6 then
@@ -5789,7 +6294,9 @@ vise.events.on("thraxa:selftest", function(payload: any)
 	if ST ~= nil then
 		return
 	end
-	ST = { step = 0, t = 0.0, start = nil, results = {}, fails = 0, sweeps0 = 0, startBagsPot = 0, propsBefore = 0, ff0 = -1, spot = nil, promptChecked = false, bot = nil, calm0 = 0, setupAt = 0.0, ok1 = false, ok2 = false, takes = 0, worn = false, quick = payload == "quick", fight = payload == "fight", fv = 0, fc = {}, fc0 = 200, ftarget = nil, fflags = 16, mark = payload == "mark", savedB = {}, markN = 0, role0 = 1, userB = nil }
+	Icons.restZ, Icons.lootResets = nil, 0
+	Icons.kick = nil
+	ST = { step = 0, t = 0.0, start = nil, results = {}, fails = 0, sweeps0 = 0, startBagsPot = 0, propsBefore = 0, ff0 = -1, spot = nil, promptChecked = false, bot = nil, calm0 = 0, setupAt = 0.0, ok1 = false, ok2 = false, takes = 0, worn = false, quick = payload == "quick", fight = payload == "fight", fv = 0, fc = {}, fc0 = 200, ftarget = nil, fflags = 0, mark = payload == "mark", savedB = {}, markN = 0, role0 = 1, userB = nil }
 	dbg("SELFTEST INFO: requested" .. (if payload == "quick" then " (quick: packages and bag only)" else ""))
 end)
 
@@ -5813,6 +6320,7 @@ local holdMinus = 0.0
 vise.on_tick(function(dt: number)
 	S.clock += dt
 	if S.active and (S.state == "active" or S.state == "spawning") then
+		Icons.watch_shots()
 		protect_player_from_team()
 		calm_teammates(dt)
 	end

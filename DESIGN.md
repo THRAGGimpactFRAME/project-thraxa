@@ -10,8 +10,8 @@ Offline prototype with bots first; multiplayer (SixM) later.
 
 ## Loot
 - Round pot: 100,000 in goods (drugs / jewelry / marked bills) inside the base, on ONE of the marked loot spots (picked at random each round). The base's own game loot is removed.
-- Goods are weed/pills packages worth $5k each (set as the game's own loot value); the game's own pickup puts them in a bag.
-- A bag holds 20k. A raider carries 0, 1 or 2 bags (up to 40k); a full bag stops filling and the next package starts the second bag.
+- Goods are weed/pills packages worth $5k each (set as the game's own loot value); the game's own pickup prompt takes them, and the mode books them into your bag (a line on screen says which bag and how full). Packages have physics: they fall on the table or floor under the mark, and a kicked one stays loot.
+- A bag holds 20k. A raider carries 0, 1 or 2 bags (up to 40k); a full bag stops filling and the next package starts the second bag. Each bag keeps its own amount; a dropped bag keeps what was in it.
 - Only 5 bags may be started per round across the whole raider team (5 x 20k = the 100k pot).
 - A raider who dies drops their bags on the floor (map marker); any raider with a free hand picks one up by walking over it, bots fetch nearby ones.
 - Filling a bag takes time (full 100k ≈ 1–2 min across the team).
@@ -64,7 +64,7 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Bots carry guns as game items: guards and raiders an SMG + pistol, police a carbine + pistol.
 - Bag collection via interaction prompt at loot spots; HUD shows round, pot, bags, timers.
 - Map blips: a letter and colour per kind (G guards, R raiders, P police, $ loot, B dropped bags, C cars, H heli).
-- Raider getaway cars stand level on their wheels and can't be damaged while empty.
+- Raider getaway cars stand on the ground on their wheels, facing the way they were marked, and can't be damaged while empty.
 
 ## Open questions (defaults chosen for prototype)
 1. Round timer: 10 min default.  2. Same base all 6 rounds: yes (La Cascara Motel).

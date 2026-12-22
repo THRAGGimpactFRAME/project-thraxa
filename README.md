@@ -67,5 +67,8 @@ The current values were tuned with bots only. Each of these needs testing with r
 ## Author
 THRAGG (GitHub: [THRAGGimpactFRAME](https://github.com/THRAGGimpactFRAME), Fluxer: THRAGG).
 
+## Credits
+The bots' combat settings use numbers from [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT). Native signatures come from [VISE](https://github.com/letilav0/VISE) (MIT).
+
 ## License
 Open source under the [MIT License](LICENSE), and it will stay open source.
