@@ -10,15 +10,20 @@ Offline prototype with bots first; multiplayer (SixM) later.
 
 ## Loot
 - Round pot: 100,000 in goods (drugs / jewelry / marked bills) inside the base, on ONE of the marked loot spots (picked at random each round). The base's own game loot is removed.
-- Goods are weed/pills packages worth $5k each (set as the game's own loot value); the game's own pickup prompt takes them, and the mode books them into your bag (a line on screen says which bag and how full). Packages have physics: they fall on the table or floor under the mark, and a kicked one stays loot.
+- Goods are weed/pills packages worth $5k each (a value the mode keeps, not the game); the game's own pickup prompt takes them and the game puts its shoulder bag on you. The mode shows no bag counter; it only says when your bags are full. Packages have physics: they fall on the table or floor under the mark, and a kicked one stays loot.
 - A bag holds 20k. A raider carries 0, 1 or 2 bags (up to 40k); a full bag stops filling and the next package starts the second bag. Each bag keeps its own amount; a dropped bag keeps what was in it.
 - Only 5 bags may be started per round across the whole raider team (5 x 20k = the 100k pot).
 - A raider who dies drops their bags on the floor (map marker); any raider with a free hand picks one up by walking over it, bots fetch nearby ones.
 - Filling a bag takes time (full 100k ≈ 1–2 min across the team).
+- The game's shoulder bag comes off when the next round starts or the match ends; each round's money is added to the match totals.
 - Raiders may leave early with whatever they bagged. Their take adds to their 6-round total.
 - Pot resets to 100k every round.
 
 ## Zones
+- PREP ZONE (optional, its own marked outline): for the 30 s prep guards may use all of it and raiders are kept out; then it is gone and guards are locked in the BASE ZONE.
+- A see-through pink wall shows the zone line in force (' hides or shows it).
+- CLOSED FLOOR ZONES (optional, up to 3): marked areas nobody may enter, on one floor only.
+- ROAD BLOCKS and SPIKE TRAPS stand at their marks (up to 2 each) from the start of the round.
 - BASE ZONE: the motel building, outlined by marked corners joined in order (A->B->C->...->A). Raiders who enter cannot leave until ALL 5 guards are dead.
 - Crossing the line (a vault, a slide) puts the player back where they stood 1 second earlier.
 - POLICE ZONE: 1 km radius centered on the base. Once police enter it (in a car or on foot)
@@ -27,7 +32,7 @@ Offline prototype with bots first; multiplayer (SixM) later.
 ## Police dispatch
 - Timer starts at the FIRST REAL HIT (first bullet or melee that damages a player of either
   team; missed shots do not count).
-- 1 minute after that, police spawn 2 km away and drive to the scene.
+- 1 minute after that, police spawn at the marked police spot (2 km away if none is marked) in marked police Buffalo sedans and drive to the scene with sirens on.
 - Police players + vehicles are always shown on the map to the other teams.
 - Police may wait outside or push in; they fight both teams.
 - Confiscation: police can bank at most 25% of what is LEFT in the base
@@ -62,7 +67,7 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - State machine: IDLE -> LOBBY -> ROUND_ACTIVE -> ROUND_END -> (swap) -> ... -> MATCH_END.
 - Bot teams use relationship groups (guards vs raiders vs police hostile to both).
 - Bots carry guns as game items: guards and raiders an SMG + pistol, police a carbine + pistol.
-- Bag collection via interaction prompt at loot spots; HUD shows round, pot, bags, timers.
+- Bag collection via interaction prompt at loot spots; HUD shows round, pot, timers.
 - Map blips: a letter and colour per kind (G guards, R raiders, P police, $ loot, B dropped bags, C cars, H heli).
 - Raider getaway cars stand on the ground on their wheels, facing the way they were marked, and can't be damaged while empty.
 

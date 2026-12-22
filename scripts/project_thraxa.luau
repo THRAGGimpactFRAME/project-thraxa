@@ -55,6 +55,8 @@ local CFG = {
 	POLICE_CARS = 3, -- officers 1+2, 3+4, 5
 	BLDG_MARGIN = 0.3, -- the lock-in wall sits this far outside the marked outline (1.5 let players vault out; -0.4 was too tight)
 	SETUP_MARGIN = 0.5, -- setup phase: raiders count as "in" this close to the walls (spawns sit by the doors)
+	ROADBLOCKS = 2, -- road block marks used (two police cars each)
+	SPIKE_TRAPS = 2, -- spike trap marks used (a strip and one police car each)
 	SETUP_TIME = 30.0, -- setup phase: guards fortify inside, raiders wait outside the building
 	ROOF_DROP = 1.0, -- the roof zone starts this far below the heli mark's height
 	RAIDER_CARS = 3, -- getaway cars: one at each "car" mark, all of them every round
@@ -190,6 +192,8 @@ local S = {
 	origGroup = 0,
 	gangModel = nil :: string?,
 	guardsSeen = false,
+	lootPlaced = false, -- loot practice: you were put at the goods
+	lootTest = false, -- loot practice: you alone, put at the goods, no bots
 	driveStarted = false,
 	driveFallback = false,
 	driveCheckT = 0.0,
@@ -263,8 +267,20 @@ local Icons = {
 	lootResets = 0,
 	leftovers = {} :: { [string]: number }, -- packages already in a bag: their object goes at this time
 	hintT = 0.0,
+	shutT = -10.0, -- when the pickup button was last kept from the game
+	shutSaid = false,
+	pressed = "", -- loot practice: the pickup controls held now
+	blockT = 0.0,
+	x = require("thraxa_zones") :: any, -- road blocks, spike traps, prep zone, pink wall (scripts/lib/thraxa_zones.luau)
+	SUV = "0x0969E976D376E60B", -- vise-validate: model-hash landstalker2 (Police Landstalker: road blocks)
+	-- Police cars on the way to the base, in turn: model and police version (all with working light bars) (Kerosene's vehicle list, MIT).
+	POLICE = {
+		{ model = "0x006FB8715D528CAE", preset = 0x845C4327 }, -- vise-validate: model-hash buffalo6
+		{ model = "0x006FB8715D528CAE", preset = 0x6FCFC207 }, -- vise-validate: model-hash buffalo6
+	},
 	kick = nil :: { h: string, x: number, y: number, n: number }?,
 	restZ = nil :: { [string]: number }?,
+	restXY = {} :: { [string]: { number } }, -- self-test: where each package lay before the push
 	prey = nil :: Bot?, -- fight self-test: the weakened raider
 	fightAt = 0.0,
 	hpDrops = 0, -- times the player lost health (self-test)
@@ -532,6 +548,9 @@ local function claimed_set(): { [string]: boolean }
 	for _, car in S.raiderCars do
 		c[car] = true
 	end
+	for _, car in Icons.x.block.cars do
+		c[car] = true
+	end
 	if S.heli ~= nil then
 		c[S.heli] = true
 	end
@@ -731,11 +750,11 @@ end
 -- ============================================================================
 -- Teams, relationship groups, roster  (chunk 3)
 -- ============================================================================
-local MODEL_POLICE_CAR = "0x1226EFAFEE3CCE80" -- vise-validate: model-hash granger (Kerosene vehicles list, police preset)
+local MODEL_POLICE_CAR = "0x006FB8715D528CAE" -- vise-validate: model-hash buffalo6 (Police Buffalo, the modern sedan; Kerosene vehicles list)
 local MODEL_HELI = "0x964E35F77D2E6F77" -- vise-validate: model-hash buzzard (Kerosene vehicles list)
-local MODEL_RAIDER_CAR = "0xE10EC77986103679" -- vise-validate: model-hash cavalcade3 (Kerosene vehicles list)
+local MODEL_RAIDER_CAR = "0xAFB9906D03F76A66" -- vise-validate: model-hash minivan (the Sojourn van; the whole raider team must fit)
 -- Vehicles this mod spawns: never given back to the game when a match ends.
-local OUR_VEHICLES: { [string]: boolean } = { [MODEL_POLICE_CAR] = true, [MODEL_HELI] = true, [MODEL_RAIDER_CAR] = true }
+local OUR_VEHICLES: { [string]: boolean } = { [MODEL_POLICE_CAR] = true, [Icons.SUV] = true, [MODEL_HELI] = true, [MODEL_RAIDER_CAR] = true }
 
 local REL_COMPANION, REL_HATE, REL_NEUTRAL = 0, 5, 3
 
@@ -843,6 +862,15 @@ local function build_roster()
 			}
 		end
 	end
+	if S.lootTest then -- loot practice: only you
+		local mine = {}
+		for _, b in S.bots do
+			if b.isPlayer then
+				table.insert(mine, b)
+			end
+		end
+		S.bots = mine
+	end
 end
 
 -- ---- Spawn marks: the player stands on a spot and saves it per team (persisted) ----
@@ -887,7 +915,7 @@ end
 
 local function our_vehicle_model(v: string): string?
 	local mk = vehicle_model(v)
-	if mk ~= nil and (mk == model_key(MODEL_POLICE_CAR) or mk == model_key(MODEL_HELI) or mk == model_key(MODEL_RAIDER_CAR)) then
+	if mk ~= nil and (mk == model_key(MODEL_POLICE_CAR) or mk == model_key(Icons.SUV) or mk == model_key(MODEL_HELI) or mk == model_key(MODEL_RAIDER_CAR)) then
 		return mk
 	end
 	return nil
@@ -977,7 +1005,7 @@ local function unstash_vehicle(model: string, x: number, y: number, z: number, h
 			local vx, vy, vz = coords(v)
 			if vx ~= nil and math.abs(vx - x) < 4.0 and math.abs(vy - y) < 4.0 and type(vz) == "number" and math.abs(vz - z) < 6.0 then
 				vinuse[v] = mk
-				if mk ~= model_key(MODEL_POLICE_CAR) then -- police cars are moved along car 1's trail on purpose
+				if mk ~= model_key(MODEL_POLICE_CAR) and mk ~= model_key(Icons.SUV) then -- police cars are moved along car 1's trail on purpose
 					vwatch[v] = { x = x, y = y, z = z, hd = heading, lx = vx, ly = vy, untilT = S.clock + 20.0 }
 				end
 				vpool_save()
@@ -1067,10 +1095,10 @@ vpoolHook.tick = function(mine: string?)
 	if S.clock < S.vlookPause then
 		return
 	end
-	local ci = math.floor((vload.step - 1) / 3) + 1
+	local ci = math.floor((vload.step - 1) / 4) + 1
 	local c = vload.centres[ci]
 	if c ~= nil then
-		local mdl = ({ MODEL_POLICE_CAR, MODEL_HELI, MODEL_RAIDER_CAR })[((vload.step - 1) % 3) + 1]
+		local mdl = ({ MODEL_POLICE_CAR, Icons.SUV, MODEL_HELI, MODEL_RAIDER_CAR })[((vload.step - 1) % 4) + 1]
 		for _, flag in V_FLAGS do
 			for _ = 1, 12 do
 				local okv, v = Icons.closest_vehicle(c[1], c[2], c[3], c[4], mdl, flag)
@@ -1107,10 +1135,10 @@ type Spot = { x: number, y: number, z: number, h: number? }
 -- "car" = raiders' getaway cars (up to 3 spots, heading kept; a 4th mark replaces the oldest);
 -- "building" = the motel outline: walk around the outer walls on the ground floor and save each
 -- corner in order (the zone joins them in that order).
-local MARK_ROLES = { "raider", "police", "guard", "heli", "car", "building", "loot" }
+local MARK_ROLES = { "raider", "police", "guard", "heli", "car", "building", "loot", "roadblock", "spikes", "prepzone", "floor1", "floor2", "floor3" }
 local SINGLE_MARK: { [string]: boolean } = { heli = true }
-local MARK_CAP: { [string]: number } = { car = CFG.RAIDER_CARS }
-local marks: { [string]: { Spot } } = { raider = {}, police = {}, guard = {}, heli = {}, car = {}, building = {}, loot = {} }
+local MARK_CAP: { [string]: number } = { car = CFG.RAIDER_CARS, roadblock = CFG.ROADBLOCKS, spikes = CFG.SPIKE_TRAPS }
+local marks: { [string]: { Spot } } = { raider = {}, police = {}, guard = {}, heli = {}, car = {}, building = {}, loot = {}, roadblock = {}, spikes = {}, prepzone = {}, floor1 = {}, floor2 = {}, floor3 = {} }
 local markRole = 1
 
 local function load_marks()
@@ -1145,7 +1173,7 @@ local function mark_here()
 		return
 	end
 	local role = MARK_ROLES[markRole]
-	if role == "building" then
+	if Icons.x.OUTLINE[role] then
 		-- The corner is where your crosshair hits (aim at the outer corner of the wall); your own
 		-- height is kept (the ground floor). Nothing hit within 60 m: where you stand.
 		local ax, ay = Icons.aim()
@@ -1164,7 +1192,7 @@ local function mark_here()
 	local heading: number? = if okh and type(hd) == "number" then hd else nil
 	table.insert(marks[role], { x = x, y = y, z = z, h = heading })
 	save_marks()
-	S.roundTag = string.format("Saved %s %s #%d", role, if role == "building" then "corner " .. Icons.letter(#marks[role]) else "spawn", #marks[role])
+	S.roundTag = string.format("Saved %s %s #%d", role, if Icons.x.OUTLINE[role] then "corner " .. Icons.letter(#marks[role]) else "spawn", #marks[role])
 	dbg(string.format("MARK %s #%d %.2f,%.2f,%.2f h=%s", role, #marks[role], x, y, z, tostring(heading)))
 end
 
@@ -1213,7 +1241,7 @@ function Icons.shot_tick()
 		pcall(N, "PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", me)
 	end
 	local yDown = S.clock < sh.fakeUntil or vise.input.is_down("Y")
-	if yDown and not sh.yWas then
+	if yDown and not sh.yWas and not Icons.x.OUTLINE[MARK_ROLES[markRole]] then
 		markRole = table.find(MARK_ROLES, "building") or markRole
 		S.roundTag = "Building marking: hold Y and shoot a corner (each shot = the next corner). - takes back the last"
 	end
@@ -1236,11 +1264,12 @@ function Icons.shot_tick()
 		S.roundTag = "Shot not marked: nothing hit within 60 m. Aim at the wall corner"
 		return
 	end
-	local poly = marks.building
+	local role = MARK_ROLES[markRole]
+	local poly = marks[role]
 	table.insert(poly, { x = ax, y = ay, z = z, h = nil })
 	save_marks()
-	S.roundTag = string.format("Saved building corner %s from your shot (#%d)", Icons.letter(#poly), #poly)
-	dbg(string.format("MARK building #%d %.2f,%.2f,%.2f from a shot", #poly, ax, ay, z))
+	S.roundTag = string.format("Saved %s corner %s from your shot (#%d)", role, Icons.letter(#poly), #poly)
+	dbg(string.format("MARK %s #%d %.2f,%.2f,%.2f from a shot", role, #poly, ax, ay, z))
 end
 
 -- While marking the building (and no match is on):
@@ -1251,7 +1280,8 @@ end
 --    the waypoint is cleared, so you can click the corners one after another.
 function Icons.mark_tick()
 	local pv = Icons.prev
-	local want = not S.active and MARK_ROLES[markRole] == "building"
+	local role = MARK_ROLES[markRole]
+	local want = not S.active and Icons.x.OUTLINE[role] == true
 	local function drop_map()
 		for _, id in pv.corners do
 			remove_blip(id)
@@ -1278,7 +1308,7 @@ function Icons.mark_tick()
 			pcall(N, "MAP::SET_WAYPOINT_OFF", "->")
 		end
 	end
-	local poly = marks.building
+	local poly = marks[role]
 	-- A waypoint put on the map = the next corner.
 	if ask("MAP::IS_WAYPOINT_ACTIVE", "->b") then
 		local okw, wx, wy = N("MAP::_GET_WAYPOINT_COORDS", "->v3")
@@ -1293,13 +1323,13 @@ function Icons.mark_tick()
 			end
 			table.insert(poly, { x = wx, y = wy, z = z, h = nil })
 			save_marks()
-			S.roundTag = string.format("Saved building corner %s from the map (#%d)", Icons.letter(#poly), #poly)
-			dbg(string.format("MARK building #%d %.2f,%.2f,%.2f from the map waypoint", #poly, wx, wy, z))
+			S.roundTag = string.format("Saved %s corner %s from the map (#%d)", role, Icons.letter(#poly), #poly)
+			dbg(string.format("MARK %s #%d %.2f,%.2f,%.2f from the map waypoint", role, #poly, wx, wy, z))
 		end
 	end
 	local n = #poly
 	-- Map: corners and dots, rebuilt when the outline changes.
-	local sig = tostring(n)
+	local sig = role .. tostring(n)
 	if n > 0 then
 		sig ..= string.format(":%.1f,%.1f", poly[n].x, poly[n].y)
 	end
@@ -1425,9 +1455,9 @@ end
 
 -- Inside the marked outline (non-zero winding, so a re-walked stretch stays inside), with a
 -- little slack at the walls.
-local function in_outline(x: number, y: number, margin: number?): boolean
+local function in_outline(x: number, y: number, margin: number?, other: { Spot }?): boolean
 	local slack = margin or CFG.BLDG_MARGIN
-	local poly = bldg_poly()
+	local poly = other or bldg_poly()
 	local n = #poly
 	local wind = 0
 	for i = 1, n do
@@ -1451,8 +1481,8 @@ local function in_outline(x: number, y: number, margin: number?): boolean
 end
 
 -- A spot just outside the outline, next to (x, y): out through the nearest wall.
-local function outside_point(x: number, y: number): (number, number)
-	local poly = bldg_poly()
+local function outside_point(x: number, y: number, other: { Spot }?): (number, number)
+	local poly = other or bldg_poly()
 	local n = #poly
 	local bestD, qx, qy, nx, ny = math.huge, x, y, 0.0, 0.0
 	for i = 1, n do
@@ -1473,7 +1503,7 @@ local function outside_point(x: number, y: number): (number, number)
 		local step = (math.max(CFG.BLDG_MARGIN, 0.0) + 1.5) * k
 		for _, sgn in { 1, -1 } do
 			local ox, oy = qx + nx * step * sgn, qy + ny * step * sgn
-			if not in_outline(ox, oy) then
+			if not in_outline(ox, oy, nil, other) then
 				return ox, oy
 			end
 		end
@@ -1531,6 +1561,14 @@ local function assign_round_spawns()
 			b.spawn = { x = spot.x + ox, y = spot.y + oy, z = spot.z }
 			if role == "raider" and bldg_ready() and in_outline(b.spawn.x, b.spawn.y, CFG.SETUP_MARGIN) then
 				local sx, sy = outside_point(b.spawn.x, b.spawn.y) -- a raider spot on the wall: step outside
+				b.spawn = { x = sx, y = sy, z = b.spawn.z }
+			end
+			if role == "raider" and #marks.prepzone >= 3 and in_outline(b.spawn.x, b.spawn.y, CFG.SETUP_MARGIN, marks.prepzone) then
+				local sx, sy = outside_point(b.spawn.x, b.spawn.y, marks.prepzone) -- raiders start outside the prep zone
+				b.spawn = { x = sx, y = sy, z = b.spawn.z }
+			end
+			if Icons.x.floor_hit(b.spawn.x, b.spawn.y, b.spawn.z) then
+				local sx, sy = Icons.x.step_out(b.spawn.x, b.spawn.y, b.spawn.z) -- nobody starts in a closed floor zone
 				b.spawn = { x = sx, y = sy, z = b.spawn.z }
 			end
 			continue
@@ -1764,25 +1802,12 @@ local function bag_room(b: Bot): boolean
 	return Icons.open_bag(b) ~= nil or (b.bags < CFG.BAGS_PER_PLAYER and S.bagsOut < CFG.BAGS_PER_ROUND)
 end
 
--- "bag 1 $20k/$20k + bag 2 $5k/$20k" (or "no bag"), round bags left in brackets.
-local function bags_text(b: Bot): string
-	local left = string.format(" (%d of %d bags left this round)", CFG.BAGS_PER_ROUND - S.bagsOut, CFG.BAGS_PER_ROUND)
-	if b.bags <= 0 then
-		return "no bag" .. left
-	end
-	local parts = {}
-	for i, m in Icons.fills(b) do
-		table.insert(parts, string.format("bag %d $%dk/$%dk", i, m // 1000, CFG.BAG_MAX // 1000))
-	end
-	return table.concat(parts, " + ") .. left
-end
-
 -- Why you can't take any more.
 function Icons.full_text(b: Bot): string
 	if b.bags >= CFG.BAGS_PER_PLAYER then
-		return string.format("Both bags full ($%dk): get out by the roof heli or 1 km away", b.bag // 1000)
+		return "Both bags are full: get out by the roof heli or 1 km away"
 	elseif b.bags > 0 then
-		return string.format("Bag full ($%dk) and your team has no bag left: get out", b.bag // 1000)
+		return "Your bag is full and your team has no bag left: get out"
 	end
 	return "Your team has no bag left this round"
 end
@@ -1915,7 +1940,7 @@ function Drops.tick()
 						table.remove(Drops.list, i)
 						dbg(string.format("raider %s%d picked up a dropped bag ($%d): now %d bag(s), $%d", b.team, b.idx, d.money, b.bags, b.bag))
 						if b.isPlayer then
-							pcall(vise.subtitle.show, string.format("Picked up a dropped bag ($%dk): you carry $%dk", d.money // 1000, b.bag // 1000), 2500)
+							pcall(vise.subtitle.show, "Picked up a dropped bag", 2500)
 						end
 						break
 					end
@@ -1961,6 +1986,37 @@ function Drops.kits(ped: string): { [number]: number }
 end
 
 Drops.kits0 = {} :: { [number]: number }
+
+-- The game's loot bag off your shoulder: the strap you wear (kit seen on real pickups, 2026-12-21)
+-- and the bag object on your back. A bag you wore before the match stays.
+Drops.LOOT_BAG = 0xEE2E4AE4
+Drops.BAG_KINDS = { [0x36F78B53] = true, [0xB57E3AA1] = true, [0x9B20585A] = true } -- bag straps, duffle bags
+function Drops.strip_bag()
+	local me = player_ped()
+	if me == nil then
+		return
+	end
+	local kits, objects = 0, 0
+	for kit in Drops.kits(me) do
+		local okc, cat = N("MISC::_GET_KIT_CATEGORY", "u32->u32", kit)
+		if kit == Drops.LOOT_BAG or (Drops.kits0[kit] == nil and okc and type(cat) == "number" and Drops.BAG_KINDS[cat % 0x100000000]) then
+			pcall(N, "PED::_REMOVE_OUTFIT_KIT_FROM_PED", "h,u32->", me, kit)
+			kits += 1
+		end
+	end
+	local x, y, z = coords(me)
+	if x ~= nil then
+		for _, name in { "prop_am_con_bag_player_duffle_01a", "prop_am_con_bag_player_rucksack_01a" } do
+			local mdl = mm3(name)
+			local h = if mdl ~= nil then find_object(x, y, z, 2.5, {}, mdl) else nil
+			if h ~= nil and ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", h, me) then
+				delete_object(h)
+				objects += 1
+			end
+		end
+	end
+	dbg(string.format("shoulder bag: %d strap(s) and %d bag(s) taken off", kits, objects))
+end
 
 function Drops.bag_diag(tag: string)
 	local me = player_ped()
@@ -2116,7 +2172,7 @@ local function nearest_loot_spot(x: number, y: number): LootSpot?
 	local best: LootSpot?, bestD = nil, math.huge
 	for _, s in S.lootSpots do
 		local d = dist2d(x, y, s.x, s.y)
-		if s.left > 0 and d < bestD then
+		if s.left > 0 and d < bestD and not Icons.x.floor_hit(s.x, s.y, s.z) then -- not in a closed floor zone
 			best, bestD = s, d
 		end
 	end
@@ -2870,335 +2926,7 @@ local function flag_scan_tick()
 end
 
 -- Every GTA VI vehicle model (Kerosene list): GET_CLOSEST_VEHICLE only answers for a given model.
-local ALL_VEHICLE_MODELS = {
-	"0x9132B1FA6B156C7C", -- vise-validate: model-hash emerus
-	"0x53A3F4AE497E0C3B", -- vise-validate: model-hash furia
-	"0xC5DFEB180225A12A", -- vise-validate: model-hash tempesta
-	"0x98616824B640027A", -- vise-validate: model-hash thrax
-	"0xB6D4DCD1E5ACCBE0", -- vise-validate: model-hash vitello
-	"0xE2DB600C92AC9F01", -- vise-validate: model-hash zorrusso
-	"0x96F79E5E3405B7E9", -- vise-validate: model-hash coquette4
-	"0x4892BE1F9E76DE37", -- vise-validate: model-hash banshee
-	"0xAB50F48174204E80", -- vise-validate: model-hash carbonizzare
-	"0xF061C09618DF81F2", -- vise-validate: model-hash comet7
-	"0xD13C87879EDBAE35", -- vise-validate: model-hash cometretro
-	"0xEAAF21F38026627D", -- vise-validate: model-hash coquette
-	"0xD3A19CECE719C563", -- vise-validate: model-hash elegy
-	"0x45F41128D3E3CCE2", -- vise-validate: model-hash growler
-	"0xFC18EF4CCE88602D", -- vise-validate: model-hash italirsx
-	"0x910B1F8191B0BE04", -- vise-validate: model-hash jugular
-	"0xE37CF089BDAFE9F0", -- vise-validate: model-hash neon
-	"0xA7F6AF9F0637077C", -- vise-validate: model-hash cheetah2
-	"0xD71B36A1BD18A62C", -- vise-validate: model-hash coquette2
-	"0xE0E74980BEB45423", -- vise-validate: model-hash devanity
-	"0x263BED25BE0A4AFA", -- vise-validate: model-hash impaler6
-	"0x541613F9417C82BA", -- vise-validate: model-hash infernus2
-	"0xEBFC100021CE01E2", -- vise-validate: model-hash lasso
-	"0x7BC49229355A3150", -- vise-validate: model-hash mambagt
-	"0x3FF96578A9E94CCE", -- vise-validate: model-hash manana
-	"0xB0BE6E84D970FC62", -- vise-validate: model-hash parkland
-	"0x4956E53AFB9AE09A", -- vise-validate: model-hash sentinelclassic2
-	"0xE5735C4129014981", -- vise-validate: model-hash stanier55
-	"0x4491DD0C59FF2889", -- vise-validate: model-hash sungrazer
-	"0x78BDE0055076A5DE", -- vise-validate: model-hash woodland
-	"0x4D7D198C1208432D", -- vise-validate: model-hash wymankitcar
-	"0x5E9E7A5F19DC7A1A", -- vise-validate: model-hash buccaneer
-	"0x6B51DDE796318472", -- vise-validate: model-hash chino
-	"0xA6476A758597B199", -- vise-validate: model-hash deviant
-	"0x01A1AE9AB2380F78", -- vise-validate: model-hash dominator
-	"0x72D7BF7ED381CA0C", -- vise-validate: model-hash dominator9
-	"0x5C47104599AA0B25", -- vise-validate: model-hash dominatorclassic
-	"0x1E4C5B339626C217", -- vise-validate: model-hash gauntlet4
-	"0x89A0FB6C8537830E", -- vise-validate: model-hash gauntlet5
-	"0x7D409A35DAD5745B", -- vise-validate: model-hash phoenix
-	"0xFD7543F31248CA3A", -- vise-validate: model-hash ruiner
-	"0x48AE8B3AD2BCF538", -- vise-validate: model-hash stallion
-	"0x72439F02BA1A9AC3", -- vise-validate: model-hash transgressor
-	"0x3D45E1E69EC09232", -- vise-validate: model-hash tulip
-	"0x606B327520962239", -- vise-validate: model-hash tulip2
-	"0x4D2A4F546914F0A4", -- vise-validate: model-hash vamos
-	"0x81C17FD1616D25F4", -- vise-validate: model-hash akane
-	"0xDA58F0E6EFC40711", -- vise-validate: model-hash animus
-	"0x6CA96923A869BA29", -- vise-validate: model-hash arcturus
-	"0x3E06C57806FDECD2", -- vise-validate: model-hash asterope2
-	"0x2C2AED8CDC208C27", -- vise-validate: model-hash blista2
-	"0xF2AE22B4FF884488", -- vise-validate: model-hash bogan
-	"0x4A107770FE63D53A", -- vise-validate: model-hash buffalo
-	"0x006FB8715D528CAE", -- vise-validate: model-hash buffalo6
-	"0x08B52B6B0C6D8F2C", -- vise-validate: model-hash chavosxs
-	"0x321B763D05866BAD", -- vise-validate: model-hash cypher
-	"0xC9B18CF6B7CCF553", -- vise-validate: model-hash dominator7
-	"0x23C17EE8ED35894A", -- vise-validate: model-hash drafter
-	"0x8DB3B5E206EACA67", -- vise-validate: model-hash emperor
-	"0x096412BE222F408B", -- vise-validate: model-hash feroci
-	"0xD8AD81C94214C243", -- vise-validate: model-hash fr36
-	"0x4C4015FEB328AF2C", -- vise-validate: model-hash futo
-	"0x1A57DBC37E9F7092", -- vise-validate: model-hash greta
-	"0xD9B8ECE077B55D68", -- vise-validate: model-hash grouse
-	"0xD15B07BA93B816BD", -- vise-validate: model-hash hermes
-	"0x2F81C06CC0A606B0", -- vise-validate: model-hash hustler
-	"0xA8F68CE7E46E0D83", -- vise-validate: model-hash impaler5
-	"0xF859BABFBA9680C7", -- vise-validate: model-hash intruder
-	"0xDFEDAFE6AF0544CA", -- vise-validate: model-hash jubilee
-	"0xE72C86983FEF4C16", -- vise-validate: model-hash lowline
-	"0xD955DFF62D34D472", -- vise-validate: model-hash meritlx
-	"0xD97CB42A0C5CC67D", -- vise-validate: model-hash paragon
-	"0xF213540D1A44A7F7", -- vise-validate: model-hash penumbra
-	"0xAB82B7E169E2278E", -- vise-validate: model-hash penumbraff
-	"0x3907B800D6180FB1", -- vise-validate: model-hash pmp700
-	"0x334A71C4C0F2E29E", -- vise-validate: model-hash primo
-	"0xF2126B1FE8E6E83C", -- vise-validate: model-hash raiden
-	"0x503D4B6178ED53FF", -- vise-validate: model-hash schafter3
-	"0xFC18BB001EEEAB2F", -- vise-validate: model-hash schafters
-	"0x2334AD44ED971FF4", -- vise-validate: model-hash schutzen
-	"0xC5101D817A676095", -- vise-validate: model-hash slamvan
-	"0x72373068D9E0599E", -- vise-validate: model-hash stanier
-	"0xBF0A70C52349C98F", -- vise-validate: model-hash stanierg2
-	"0x370BE17E0B6B7ED5", -- vise-validate: model-hash sugoi
-	"0x17E47FD641C94862", -- vise-validate: model-hash sultan
-	"0x973E6181F0D879DD", -- vise-validate: model-hash tailgater2
-	"0xCAD62DB35E82D608", -- vise-validate: model-hash vectre
-	"0x30034415462A23E1", -- vise-validate: model-hash vigero3
-	"0xFD47A5EC186F2E11", -- vise-validate: model-hash vstr
-	"0xB30F87FE30CA5AC0", -- vise-validate: model-hash willard
-	"0xE35F4C932B2E9C3F", -- vise-validate: model-hash windsor2
-	"0x460AE9E4BC7992D1", -- vise-validate: model-hash zion2
-	"0x96CED66C211414ED", -- vise-validate: model-hash aleutian
-	"0xF6A2671DB763F034", -- vise-validate: model-hash allander
-	"0x233129AD7F008CCF", -- vise-validate: model-hash astron
-	"0xAC66DA55BED1EB5F", -- vise-validate: model-hash baller2
-	"0x40992EE4E6B8203D", -- vise-validate: model-hash baller8
-	"0x81BDC927EE9C8D03", -- vise-validate: model-hash bison
-	"0x090032E09079F6FE", -- vise-validate: model-hash bison1800
-	"0x8F3AF4A6D6096AE5", -- vise-validate: model-hash bison3800
-	"0x9F29DF31FB88898F", -- vise-validate: model-hash bison900
-	"0x5003005B5D442414", -- vise-validate: model-hash bobcatxl
-	"0x72FF33CB56CBAFCB", -- vise-validate: model-hash caracara4x4
-	"0xE10EC77986103679", -- vise-validate: model-hash cavalcade3
-	"0xDEAC79748CD8CB2C", -- vise-validate: model-hash contender
-	"0xAEBBE86DFF3FAC68", -- vise-validate: model-hash crawler
-	"0xB9B9435DF4F32CE5", -- vise-validate: model-hash declasse500
-	"0x109C27150483CB0F", -- vise-validate: model-hash dorado
-	"0x2E0B7176D1978A5C", -- vise-validate: model-hash dubsta
-	"0x65A46D35B8A9CFAD", -- vise-validate: model-hash ganado
-	"0x1226EFAFEE3CCE80", -- vise-validate: model-hash granger
-	"0xEAA63C6E490A96D5", -- vise-validate: model-hash granger3600lx
-	"0x879E06ECBD2569E2", -- vise-validate: model-hash gresleyxt
-	"0xFDF0D712CD97F52C", -- vise-validate: model-hash hellion
-	"0x42DC813EB4C33611", -- vise-validate: model-hash kamacho
-	"0x0969E976D376E60B", -- vise-validate: model-hash landstalker2
-	"0xAB8A9425D879B1C4", -- vise-validate: model-hash montagne
-	"0xF8725D4D916C3935", -- vise-validate: model-hash montagnepu
-	"0xA50F1E0137DD851F", -- vise-validate: model-hash montagnexl
-	"0x0BF60E4074345147", -- vise-validate: model-hash picador
-	"0xFDC2384703533C75", -- vise-validate: model-hash rancher
-	"0xE6D023B848F1A02C", -- vise-validate: model-hash rebel
-	"0x98DF87F7F6F8963D", -- vise-validate: model-hash reblagts
-	"0x2C53994D504CB073", -- vise-validate: model-hash reclaimer
-	"0x272CFEA2B47C0A26", -- vise-validate: model-hash reclaimerclassic
-	"0x1798B68C10F9C5D6", -- vise-validate: model-hash riata
-	"0xFD9FB6022CD2E727", -- vise-validate: model-hash riataclassic
-	"0x5414B212485DF7C9", -- vise-validate: model-hash sandking_4dr
-	"0x0BC314DB3E5FF14F", -- vise-validate: model-hash sandkingxt
-	"0xA01897A6CC17886A", -- vise-validate: model-hash toros
-	"0xB74B3DC9EF39491E", -- vise-validate: model-hash walton
-	"0x4BAA0F622BBAB2AD", -- vise-validate: model-hash xls
-	"0x3A3B70BC9FAEDEE9", -- vise-validate: model-hash yosemite
-	"0x896C98E9E590C2EB", -- vise-validate: model-hash yosemite1500
-	"0xAE4C6DB4025AB2FE", -- vise-validate: model-hash bandito
-	"0xE1548070616D0EAA", -- vise-validate: model-hash bfinjection4
-	"0x6034E585C058FD02", -- vise-validate: model-hash bison4
-	"0xFDA9BEA1D416F987", -- vise-validate: model-hash blast
-	"0xF72D33977C9E3BBB", -- vise-validate: model-hash blazer4
-	"0x10B562DEC1E138AA", -- vise-validate: model-hash dominatorbuggy
-	"0x218ED6596DF2B209", -- vise-validate: model-hash marshall
-	"0xBFB1B6CF400D352A", -- vise-validate: model-hash mesa
-	"0x047F7E807B407545", -- vise-validate: model-hash outlaw
-	"0x1064EA864C37F874", -- vise-validate: model-hash swamp
-	"0x4B82320CC5293143", -- vise-validate: model-hash verus
-	"0x37BBC46694970469", -- vise-validate: model-hash wastelander
-	"0x303FCE14BF767611", -- vise-validate: model-hash alvinov1
-	"0x64C00B97DCD65192", -- vise-validate: model-hash aphid
-	"0x94A0AD092C470C9D", -- vise-validate: model-hash avarus
-	"0x70D54E4D43616BCB", -- vise-validate: model-hash bmx
-	"0x736D06980A834213", -- vise-validate: model-hash carbonrs
-	"0x0664E3ECEF2012C2", -- vise-validate: model-hash cliffhanger
-	"0xC90B5928E300DA7F", -- vise-validate: model-hash cruiser
-	"0x475005FA83394E3E", -- vise-validate: model-hash crusher
-	"0xBBE573F0B7DA49A8", -- vise-validate: model-hash double
-	"0x8EA8FC103C513F9A", -- vise-validate: model-hash eboost
-	"0xC63881012176A9D4", -- vise-validate: model-hash enduro
-	"0x80E3E11FE143AFD4", -- vise-validate: model-hash erode
-	"0x87B6C9B709DD0B2F", -- vise-validate: model-hash esskey
-	"0xC7F646CD87F9A2F4", -- vise-validate: model-hash fcr
-	"0x3E6C5CF47EB6609D", -- vise-validate: model-hash lectro
-	"0x51FE21298AB08763", -- vise-validate: model-hash lombike
-	"0x502184DCCEADEC47", -- vise-validate: model-hash manchez
-	"0x3CBD42C50F146E14", -- vise-validate: model-hash mobilityscooter
-	"0xA31EFFE428B7274C", -- vise-validate: model-hash nightblade2
-	"0xA4E829B7E368EF47", -- vise-validate: model-hash nimbe
-	"0x036FE6FD0A3959A0", -- vise-validate: model-hash pulsebike
-	"0x5CC62112F58B4E42", -- vise-validate: model-hash ragno
-	"0x10D323D555AC74DB", -- vise-validate: model-hash sanchez
-	"0xB8A9409BD69C586C", -- vise-validate: model-hash scorcher
-	"0x074C429DDE950BC5", -- vise-validate: model-hash sfb1000
-	"0x9E726DFFC8D22DEC", -- vise-validate: model-hash sovereign107
-	"0xC6886898E7AAE4AF", -- vise-validate: model-hash tribike
-	"0x7F6580222551992E", -- vise-validate: model-hash wheelchair
-	"0xABC6A0AF403D7B74", -- vise-validate: model-hash zombieb
-	"0x3B0670BEA7102573", -- vise-validate: model-hash ambulance
-	"0x4987C27AFC041E6D", -- vise-validate: model-hash ambulance2
-	"0x3E44C05A19E2EBBD", -- vise-validate: model-hash apc
-	"0x813B4B530E463889", -- vise-validate: model-hash brigade
-	"0x27169B29EB40B641", -- vise-validate: model-hash cargobob
-	"0x12AD0BECCB5DE87C", -- vise-validate: model-hash coastguard
-	"0x785D0AEFE4DFABBB", -- vise-validate: model-hash crake
-	"0x9F174535F0776A5B", -- vise-validate: model-hash firetruk2
-	"0x6C0088BE0B1440A1", -- vise-validate: model-hash lazer
-	"0x4F973E5E23201EB3", -- vise-validate: model-hash patriot3
-	"0x58FC7079F9A30ABA", -- vise-validate: model-hash polmav
-	"0x833F7939ECB6A4E3", -- vise-validate: model-hash rhino
-	"0x4F0A932DE35A0E73", -- vise-validate: model-hash ridgway
-	"0x0BB9FDEFC4BDE3DB", -- vise-validate: model-hash riot
-	"0xBD6121AD56729DC4", -- vise-validate: model-hash stockade
-	"0x8BE72B3190F3264E", -- vise-validate: model-hash valkyrie
-	"0x964E35F77D2E6F77", -- vise-validate: model-hash buzzard
-	"0x7261F9EAA39B720E", -- vise-validate: model-hash maverick
-	"0xA71A14DE62ABC578", -- vise-validate: model-hash seasparrow
-	"0x1B71D2901009EB57", -- vise-validate: model-hash supervolito
-	"0x82DB2B6C2C21A79A", -- vise-validate: model-hash swift
-	"0xD1AC77F0E14DBC67", -- vise-validate: model-hash volatus
-	"0xA10BB1F7EDA7D841", -- vise-validate: model-hash 216cstreamer
-	"0xAFBE251620DAF34D", -- vise-validate: model-hash dodo
-	"0xA44599A225B944EE", -- vise-validate: model-hash duster
-	"0x01707A893E970344", -- vise-validate: model-hash duster2
-	"0xA63BAA8E11CBBCFF", -- vise-validate: model-hash dzy200
-	"0x82626DC593D0A997", -- vise-validate: model-hash dzy80
-	"0x719E595BD68E4625", -- vise-validate: model-hash jet
-	"0xC4B9356855245200", -- vise-validate: model-hash jet2
-	"0xF9C61F0E90752BED", -- vise-validate: model-hash mallard
-	"0x67A1CBFE0ADDFD54", -- vise-validate: model-hash mammatus
-	"0xE083106878133705", -- vise-validate: model-hash nimbus
-	"0xA12D0ADFB58E0BC1", -- vise-validate: model-hash shamal
-	"0x10880FEC5B245C35", -- vise-validate: model-hash airgator
-	"0x56A1339AB42CC155", -- vise-validate: model-hash azure
-	"0x0AF5430C4343839E", -- vise-validate: model-hash blade500
-	"0xC82C4ABAAC7897A2", -- vise-validate: model-hash bombora
-	"0x7929BE798B1D0469", -- vise-validate: model-hash calder
-	"0xE8C66FF6F335D9C2", -- vise-validate: model-hash clarion
-	"0xEB823EA1DAEE0460", -- vise-validate: model-hash cretacean
-	"0x253F459366E7DC59", -- vise-validate: model-hash dibnah
-	"0xCA0D7CD291657C2A", -- vise-validate: model-hash dinghy
-	"0xC5BD523449A93C6F", -- vise-validate: model-hash flatdeck
-	"0x14B868D41CBF2B96", -- vise-validate: model-hash fortune
-	"0x743D62FABE07D567", -- vise-validate: model-hash hemming
-	"0x3B2B126772B99471", -- vise-validate: model-hash inflatableflamingo
-	"0xB65A13C589DAA389", -- vise-validate: model-hash inflatabletowring
-	"0x590417B30B283C70", -- vise-validate: model-hash kayak
-	"0x4788466D317AC90C", -- vise-validate: model-hash lurepredator
-	"0xBACEFD457E065833", -- vise-validate: model-hash marquis
-	"0x32C29D59D28ACF7A", -- vise-validate: model-hash nepa
-	"0x786497C08FD081F8", -- vise-validate: model-hash pontoon
-	"0x9B5FFA9D722EF2D7", -- vise-validate: model-hash rhode
-	"0x00408EADCA42BEF4", -- vise-validate: model-hash seacab
-	"0x1D607A69053F1E1D", -- vise-validate: model-hash seaenchantress
-	"0x22E9AE3CD4DC5EFF", -- vise-validate: model-hash seashark
-	"0x5C11A6E01395A464", -- vise-validate: model-hash sedna
-	"0x59428F74A4FF74E6", -- vise-validate: model-hash shasa
-	"0xAF87F68524660D3C", -- vise-validate: model-hash skivvy
-	"0xEED924E131E0F119", -- vise-validate: model-hash speeder700gt
-	"0x1894B0C683E7E218", -- vise-validate: model-hash squalo
-	"0xFA7E8F53297907DC", -- vise-validate: model-hash tao
-	"0x132AA45AE110FEDB", -- vise-validate: model-hash torlan
-	"0x13BE53D008CE965F", -- vise-validate: model-hash yakuruna
-	"0xF5CCDB992CA0BFD0", -- vise-validate: model-hash airtug
-	"0x36A5593334CF0B3A", -- vise-validate: model-hash baletrailer
-	"0xB1AABBE379E6C06B", -- vise-validate: model-hash benson
-	"0xDDEF8843112B2F92", -- vise-validate: model-hash biff
-	"0xDB4399E43A1C19DE", -- vise-validate: model-hash bulldozer
-	"0x7859CDC26928CE2D", -- vise-validate: model-hash caddy
-	"0xB961DE72C18EDF77", -- vise-validate: model-hash caddy2
-	"0xF93024C990FA5BEE", -- vise-validate: model-hash crane
-	"0xC5D7B9CD1CA9D5DE", -- vise-validate: model-hash digger
-	"0x14A504B2366C4081", -- vise-validate: model-hash dump
-	"0x1E24E10BAA8F013A", -- vise-validate: model-hash forklift
-	"0xEF09B242B682B9A9", -- vise-validate: model-hash furrowtc2350
-	"0xB59FFDA014CF5C1A", -- vise-validate: model-hash golfcarthotrod
-	"0xE629C6719A92536F", -- vise-validate: model-hash graintrailer
-	"0xA3BA78A119B73731", -- vise-validate: model-hash guardiantx2
-	"0xA2D98D0BFF75BABB", -- vise-validate: model-hash hauler
-	"0x585D8E38D55ED8B4", -- vise-validate: model-hash iota
-	"0x449A8943A9DA8B26", -- vise-validate: model-hash mb210
-	"0xF3482F1C2BBA4F6F", -- vise-validate: model-hash muckspreader
-	"0x2E5F37F8732E594F", -- vise-validate: model-hash mule
-	"0xD9DFB2A33DCC6CD0", -- vise-validate: model-hash packer
-	"0xEFA16C1FC306C197", -- vise-validate: model-hash phantom3
-	"0x61E7A0A5901B7F5C", -- vise-validate: model-hash ripley
-	"0xA8E5B3B75595F855", -- vise-validate: model-hash rubble
-	"0x87B4C6DC5B0F23AE", -- vise-validate: model-hash sprayer
-	"0x93081C85322F5E40", -- vise-validate: model-hash spreader
-	"0xE335F1738A073FEB", -- vise-validate: model-hash telehandler
-	"0x81641535832FBD74", -- vise-validate: model-hash tiptruck
-	"0x3F0D910B190DB6FC", -- vise-validate: model-hash towtruck
-	"0x384976E3228FB145", -- vise-validate: model-hash tractor2
-	"0xEEBAE6AD3830E800", -- vise-validate: model-hash airbus
-	"0xEFBDE46D13A6E565", -- vise-validate: model-hash boxville
-	"0x6D2E53BDC0867BE1", -- vise-validate: model-hash burrito
-	"0x684A6B97B6B0AC27", -- vise-validate: model-hash bus2
-	"0x04183F18C5BB63B7", -- vise-validate: model-hash bus2_dmg
-	"0x8B94586263CA99C1", -- vise-validate: model-hash bus2_frag
-	"0x49BCB0CD2D5CEE43", -- vise-validate: model-hash coach
-	"0x21D5061307A28EDC", -- vise-validate: model-hash journey
-	"0xAFB9906D03F76A66", -- vise-validate: model-hash minivan
-	"0x071F190F26C024CC", -- vise-validate: model-hash moocher
-	"0x8FDCF2BD589C7CA0", -- vise-validate: model-hash rentalbus
-	"0xF1F7FF01F23FE089", -- vise-validate: model-hash rumpo
-	"0x72B512241F9BB986", -- vise-validate: model-hash shifter
-	"0xC38702A78B32861B", -- vise-validate: model-hash shuttle
-	"0xFBE64412FD712CE6", -- vise-validate: model-hash speedo
-	"0xCECE28CC3ED61D3E", -- vise-validate: model-hash spritz
-	"0x17CBD2686317A450", -- vise-validate: model-hash taco
-	"0x2559BA9E0E35B891", -- vise-validate: model-hash trotter
-	"0xBCAF15C845737BDD", -- vise-validate: model-hash vivanite
-	"0x2D3AD15FD56BCBC0", -- vise-validate: model-hash voyager
-	"0x9694FFEC76339500", -- vise-validate: model-hash youga2
-	"0x96E180FBD7265F71", -- vise-validate: model-hash yougaxl
-	"0x36D5B35F2DB4DECF", -- vise-validate: model-hash airmule
-	"0x9C1EF98E53D915CF", -- vise-validate: model-hash freight
-	"0x9D6CE81487AAFE39", -- vise-validate: model-hash freightcar
-	"0x64784D26585B4C19", -- vise-validate: model-hash freightgrain
-	"0x1D8B67FC5923E749", -- vise-validate: model-hash freighttrailer
-	"0xFC6D3606FCE5C4B4", -- vise-validate: model-hash metromule
-	"0x0D9CA116D9C1B64A", -- vise-validate: model-hash metrotrain2
-	"0x2E6077A8514A5F6C", -- vise-validate: model-hash quadtrailer
-	"0xDDED95FD84DEC483", -- vise-validate: model-hash tankercar
-	"0x812159B63354BDF5", -- vise-validate: model-hash traileradvert
-	"0x95419D130DB9CFC8", -- vise-validate: model-hash trailerbaggage1
-	"0x5206C866C9A12887", -- vise-validate: model-hash trailerbaggage2
-	"0xC6046E50D9AAB079", -- vise-validate: model-hash trailerboats1
-	"0xB237161F01B3A9AD", -- vise-validate: model-hash trailerboats2
-	"0x3D4C96A3B2BD14FE", -- vise-validate: model-hash trailerboats3
-	"0x5E5E5958D4AD69D2", -- vise-validate: model-hash trailerboats4
-	"0xE9C20F736C4ECA84", -- vise-validate: model-hash trailerboats5
-	"0x8AB3B730A31FA764", -- vise-validate: model-hash trailerbox
-	"0x1AE7FB9402B19C09", -- vise-validate: model-hash trailercar
-	"0xC7D11853C8F8DDBD", -- vise-validate: model-hash trailerfood
-	"0x4B07DB8965F39AB4", -- vise-validate: model-hash trailerfuel
-	"0x482842F930E9CB85", -- vise-validate: model-hash trailergenerator
-	"0x524EE43F28963650", -- vise-validate: model-hash trailergooseneck
-	"0xDB8CB92A4CBA3353", -- vise-validate: model-hash trailerjetfuel
-	"0x590D9A862B150F3B", -- vise-validate: model-hash trailerlivestock
-	"0xDDAEB6DEB3F0CBDA", -- vise-validate: model-hash trailermotorbike
-	"0xFE29572E616C25AD", -- vise-validate: model-hash trailers
-	"0x7D26ACDBD3BCB481", -- vise-validate: model-hash trailersmall
-	"0xFD51227D82ADB62F", -- vise-validate: model-hash trailersmoker
-	"0x8FFF5E427EB5B1CE", -- vise-validate: model-hash trailertip
-	"0x8970C692A0DAE75C", -- vise-validate: model-hash traileruld1
-	"0x15A062E3FD993486", -- vise-validate: model-hash traileruld2
-	"0x7B4E1D9F1CB85552", -- vise-validate: model-hash trailerwyman
-	"0xB93E52D4DD9036FF", -- vise-validate: model-hash train
-	"0x2B33B0680B745963", -- vise-validate: model-hash traincar2
-}
+local ALL_VEHICLE_MODELS: { string } = Icons.x.VEHICLE_MODELS
 local VSWEEP_FLAGS = { 0x2, 0x1002, 0x7000, 0x0, 0x42, 0x40 } -- cars/bikes/boats, helicopters, planes, others
 
 local function vehicle_sweep_tick()
@@ -3460,9 +3188,15 @@ local function spawn_tick(_dt: number)
 				local key = "police" .. k
 				local px, py, pz, ph = police_car_spot(k)
 				if S.policeCars[k] == nil and not vehicle_failed(key) then
-					local car = get_vehicle(key, MODEL_POLICE_CAR, px, py, pz, ph)
+					local kind = Icons.POLICE[(k - 1) % #Icons.POLICE + 1]
+					local car = get_vehicle(key, kind.model, px, py, pz, ph)
 					if car ~= nil then
+						pcall(N, "VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH", "h,u32->", car, kind.preset)
+						pcall(N, "VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS", "h,b->", car, false) -- a kept one may have stood muted at a road block or spike trap
+						Icons.on_wheels(car, px, py, pz, math.rad(ph))
 						S.policeCars[k] = car
+						Icons.sirenT[k], Icons.sirenOn[k], Icons.redrive[k] = nil, nil, nil
+						Icons.sirenHeard[k] = nil
 						S.carState[k] = { started = false, fallback = false, checkT = 0.0, checkD = 0.0, arrived = false, born = S.clock, arrivedAt = 0.0 }
 					else
 						return -- wait for this car before its officers
@@ -3729,6 +3463,18 @@ local function record_trail(dt: number)
 	end
 end
 
+Icons.sirenT = {} :: { [number]: number }
+Icons.sirenOn = {} :: { [number]: boolean }
+Icons.sirenHeard = {} :: { [number]: boolean }
+Icons.redrive = {} :: { [number]: number }
+-- The siren is a mode from 0 (off) to 5 on the car; SET_VEHICLE_SIREN alone never changed it. This
+-- call sets it (exe: mode, blend 0-2, time; the game itself uses mode 4, blend 0, time 0, and falls
+-- back to mode 1 on a car without it).
+function Icons.siren(car: string)
+	pcall(N, "VEHICLE::SET_VEHICLE_SIREN", "h,b->", car, true)
+	pcall(N, "VEHICLE::_SET_EMERGENCY_VEHICLE_SIREN_STATE", "h,i32,i32,i32->", car, 4, 0, 0)
+end
+
 local function tick_police_car(dt: number)
 	if not S.dispatchStarted then
 		return
@@ -3811,22 +3557,44 @@ local function tick_police_car(dt: number)
 			st.started = true
 			st.checkT = S.clock
 			st.checkD = d
-			pcall(N, "VEHICLE::SET_VEHICLE_SIREN", "h,b->", car, true)
+			Icons.siren(car)
 			-- Spread the stop points so the three cars don't pile into each other.
 			local ax, ay = circle_point(m.x, m.y, 8.0 * (k - 1), 120.0 * k)
 			pcall(N, "TASK::TASK_VEHICLE_DRIVE_TO_COORD", "h,h,v3,f32,i32,u64,i32,f32,f32->",
-				driver, car, ax, ay, base_z(), 30.0, 0, MODEL_POLICE_CAR, DRIVE_STYLE, 25.0, 0.0)
+				driver, car, ax, ay, base_z(), 30.0, 0, Icons.POLICE[(k - 1) % #Icons.POLICE + 1].model, DRIVE_STYLE, 25.0, 0.0)
 			pcall(N, "PED::SET_PED_KEEP_TASK", "h,b->", driver, true)
-			dbg(string.format("police car %d driving to base (%d officers, %.0f m)", k, #crew, d))
+			local pitch, roll = Icons.tilt(car)
+			local sx, sy = police_car_spot(k)
+			dbg(string.format("police car %d driving to base (%d officers, %.0f m): %.0f m from its mark, %.2f m over the ground, pitch %.0f, roll %.0f", k, #crew, d,
+				dist2d(cx, cy, sx, sy), Icons.height(car) or -1.0, pitch, roll))
 		end
 		-- Stuck for 8 s (task ignored or blocked)? Fall back to pulling the car along the ground.
 		if st.started and st.fallback and S.clock - st.checkT > 8.0 then
 			st.checkT = S.clock
 			dbg(string.format("police car %d (pulled) at %.0f,%.0f,%.0f, %.0f m to go", k, cx, cy, cz, d))
 		end
+		if st.started and S.clock - (Icons.sirenT[k] or 0.0) > 2.0 then
+			Icons.sirenT[k] = S.clock
+			local on = ask("VEHICLE::IS_VEHICLE_SIREN_ON", "h->b", car)
+			Icons.sirenHeard[k] = Icons.sirenHeard[k] or ask("VEHICLE::IS_VEHICLE_SIREN_AUDIO_ON", "h->b", car)
+			if on ~= Icons.sirenOn[k] then
+				Icons.sirenOn[k] = on
+				dbg(string.format("police car %d siren on: %s, sound %s (%.0f m to go)", k, tostring(on), tostring(ask("VEHICLE::IS_VEHICLE_SIREN_AUDIO_ON", "h->b", car)), d))
+			end
+			if not on then
+				Icons.siren(car)
+			end
+		end
 		if st.started and not st.fallback and S.clock - st.checkT > 8.0 then
 			dbg(string.format("police car %d at %.0f,%.0f,%.0f, %.0f m to go", k, cx, cy, cz, d))
-			if st.checkD - d < 10.0 then
+			if st.checkD - d < 10.0 and (Icons.redrive[k] or 0) < 2 and driver ~= nil then
+				-- Told to drive again, straight to the stop line on its own side of the base, before it is ever pulled.
+				Icons.redrive[k] = (Icons.redrive[k] or 0) + 1
+				pcall(N, "TASK::TASK_VEHICLE_DRIVE_TO_COORD", "h,h,v3,f32,i32,u64,i32,f32,f32->",
+					driver, car, m.x + (cx - m.x) / d * 55.0, m.y + (cy - m.y) / d * 55.0, base_z(), 20.0, 0, Icons.POLICE[(k - 1) % #Icons.POLICE + 1].model, DRIVE_STYLE, 5.0, 0.0)
+				pcall(N, "PED::SET_PED_KEEP_TASK", "h,b->", driver, true)
+				dbg(string.format("police car %d stopped; told to drive on (%d)", k, Icons.redrive[k]))
+			elseif st.checkD - d < 10.0 then
 				st.fallback = true
 				dbg(string.format("police car %d not moving; pulling it to the base", k))
 			end
@@ -3905,6 +3673,9 @@ local function refresh_bot_blips()
 	end
 	local vehs: { string } = {}
 	for _, car in S.policeCars do
+		table.insert(vehs, car)
+	end
+	for _, car in Icons.x.block.cars do
 		table.insert(vehs, car)
 	end
 	if S.heli ~= nil then
@@ -4150,7 +3921,7 @@ local function credit(b: Bot, sp: LootSpot, h: string, how: string)
 		dbg(string.format("a %s went past the limit (%s): not counted", label, how))
 		return
 	end
-	local used = bag_add(b)
+	bag_add(b)
 	if valid(h) then -- the game's pickup may be called off half-way: the package is in the bag, so its object goes
 		Icons.leftovers[h] = S.clock + 2.5
 	end
@@ -4161,14 +3932,58 @@ local function credit(b: Bot, sp: LootSpot, h: string, how: string)
 	sp.left -= 1
 	S.pot -= CFG.ITEM_VALUE
 	S.promptsMade += 1 -- packages booked (self-test)
-	-- The game shows no bag for these goods (its carry slots stay 0), so the mode says what is where.
-	if b.isPlayer then
-		local m = Icons.fills(b)[used]
-		local line = string.format("%s in bag %d: $%dk of $%dk%s", label, used, m // 1000, CFG.BAG_MAX // 1000,
-			if m + CFG.ITEM_VALUE > CFG.BAG_MAX then " (full)" else "")
-		pcall(vise.subtitle.show, if bag_room(b) then line else Icons.full_text(b), 3000)
+	-- No counter of the mod's own (the user's rule): it only speaks up when nothing more fits.
+	if b.isPlayer and not bag_room(b) then
+		pcall(vise.subtitle.show, Icons.full_text(b), 3000)
 	end
 	dbg(string.format("took %s (%s): %d bag(s), $%d, pot $%d, bags this round %d/%d", label, how, b.bags, b.bag, S.pot, S.bagsOut, CFG.BAGS_PER_ROUND))
+end
+
+-- The game's pickup controls (their names hashed). _PREVENT_ENTITY_INTERACTION alone did not stop a
+-- player (2026-12-22: 4 packages taken past two full bags), so while you may take nothing these are
+-- kept from the game as long as you stand by the goods.
+Icons.PICKUP_KEYS = {
+	0xEB2AC491, 0xBE8593AF, -- INPUT_PICKUP_CARRIABLE, 2
+	0x41AC83D1, 0x399C6619, 0x27D1C284, 0xE6360A8E, -- INPUT_LOOT, 2, 3, INPUT_PICKUP
+	0xF6BB7378, 0x424BD2D2, 0x760A9C6F, 0x84543902, -- INPUT_INTERACT_POS, _NEG, _OPTION1, _OPTION2
+	0xB73BCA77, 0xF19BE385, 0xD51B784F, 0xCEFD9220, -- INPUT_CONTEXT, _SECONDARY, _Y, INPUT_ENTER
+}
+function Icons.shut_pickup(mx: number, my: number, mz: number, may: boolean)
+	local near = false
+	for _, sp in S.lootSpots do
+		for _, h in sp.props do
+			local hx, hy, hz = coords(h)
+			if hx ~= nil and dist2d(mx, my, hx, hy) <= PROMPT_RANGE + 1.0 and math.abs(mz - hz) <= 3.0 then
+				near = true
+				break
+			end
+		end
+	end
+	if S.lootTest and near then
+		local on = {}
+		for _, c in Icons.PICKUP_KEYS do
+			if ask("PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, c) then
+				table.insert(on, string.format("%08X", c))
+			end
+		end
+		local now = table.concat(on, " ") .. (if vise.input.is_down("F") then " F" else "") .. (if may then "" else " (shut)")
+		if now ~= Icons.pressed then
+			Icons.pressed = now
+			dbg("loot practice: pickup controls " .. now)
+		end
+	end
+	if may or not near then
+		Icons.shutSaid = false
+		return
+	end
+	for _, c in Icons.PICKUP_KEYS do
+		pcall(N, "PAD::DISABLE_CONTROL_ACTION", "i32,u32,b->", 0, c, false)
+	end
+	Icons.shutT = S.clock
+	if not Icons.shutSaid then
+		Icons.shutSaid = true
+		dbg("pickup button shut: you may take nothing here")
+	end
 end
 
 local function loot_tick(dt: number)
@@ -4247,6 +4062,15 @@ local function loot_tick(dt: number)
 			end
 		end
 	end
+	-- Guards (and anyone who may not loot): the packages are shut again every second, in case the game reopened one.
+	if not allow and S.clock - Icons.blockT >= 1.0 then
+		Icons.blockT = S.clock
+		for _, sp in S.lootSpots do
+			for _, h in sp.props do
+				blockedNow[h] = nil
+			end
+		end
+	end
 	local up = 0
 	for _, sp in S.lootSpots do
 		local i = #sp.props
@@ -4299,6 +4123,9 @@ local function loot_tick(dt: number)
 			end
 			i -= 1
 		end
+	end
+	if me ~= nil and mx ~= nil and S.active and S.state == "active" then
+		Icons.shut_pickup(mx, my, mz, allow and b ~= nil and bag_room(b) and S.pot >= CFG.ITEM_VALUE)
 	end
 	S.prompts_up = up -- packages in reach that the game may offer you right now
 end
@@ -4361,6 +4188,15 @@ local function clear_round_entities()
 	for _, car in S.raiderCars do
 		del_vehicle(car)
 	end
+	for _, car in Icons.x.block.cars do
+		del_vehicle(car)
+	end
+	for _, st in Icons.x.block.strips do
+		for _, h in st.hs do
+			delete_object(h)
+		end
+	end
+	Icons.x.block = { cars = {}, done = {}, strips = {}, lockAt = {}, locked = {} }
 	S.policeCars = {}
 	S.carState = {}
 	trail = {}
@@ -4434,7 +4270,6 @@ local function place_player(b: Bot)
 			pcall(N, "PED::SET_RELATIONSHIP_BETWEEN_GROUPS", "i32,u32,u32->", rel, group_of(other), S.origGroup)
 		end
 	end
-	Drops.kits0 = Drops.kits(me) -- what you wear at the start (the game's bag shows up as new)
 	-- One group per entity (see equip_bot): your own team's, so teammates cannot hurt you.
 	pcall(N, "ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP", "h,b,u32->", me, false, group_of(role))
 	if ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false) then
@@ -4447,10 +4282,11 @@ end
 
 local function start_round()
 	clear_round_entities()
+	Drops.strip_bag() -- last round's bag is off your shoulder
 	reset_round_state()
 	S.round += 1
 	-- Guards & Raiders swap every round (A guards on odd rounds); Police never swap.
-	if S.round % 2 == 1 then
+	if S.round % 2 == 1 or S.lootTest then
 		S.guardTeam, S.raiderTeam = "A", "B"
 	else
 		S.guardTeam, S.raiderTeam = "B", "A"
@@ -4476,6 +4312,9 @@ end
 
 local function stop_match(restore: boolean)
 	clear_round_entities()
+	if S.active then
+		Drops.strip_bag()
+	end
 	loot_reset(true)
 	-- Give hidden world peds/vehicles back to the game only when the script unloads; a restart (6)
 	-- keeps them hidden so they don't pop back into the base.
@@ -4500,6 +4339,7 @@ local function stop_match(restore: boolean)
 	S.walkModels = {}
 	pcall(N, "PLAYER::SET_MAX_WANTED_LEVEL", "i32->", 6) -- the game's normal cap again
 	S.active = false
+	S.lootTest = false
 	S.state = "idle"
 	S.round = 0
 	S.roundTag = ""
@@ -4526,6 +4366,7 @@ local function start_match()
 		stop_match(false)
 	end
 	S.active = true
+	Drops.kits0 = if me ~= nil then Drops.kits(me) else {} -- what you wear yourself: never taken off
 	S.banked = { A = 0, B = 0, P = 0 }
 	S.round = 0
 	S.winner = ""
@@ -4692,6 +4533,10 @@ local function put_back(h: string, b: Bot, raider: boolean)
 		z = bldg_ground_z()
 	else
 		x, y, z = b.spawn.x, b.spawn.y, b.spawn.z
+		if bldg_ready() and not in_outline(x, y) then -- a guard spawn out in the prep zone
+			x, y = bldg_center()
+			z = bldg_ground_z()
+		end
 	end
 	set_ped_pos(h, x, y, z)
 	pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
@@ -4752,6 +4597,9 @@ local function status_tick(dt: number)
 					b.seen = { x = x, y = y, z = z }
 					local d = dist2d(x, y, m.x, m.y)
 					local role = bot_role(b)
+					if Icons.x.floor_gate(b, h, x, y, z) then
+						continue -- was in a closed floor zone: just moved out of it
+					end
 					if role == "raider" then
 						local inside = if bldg_ready() then in_building(x, y, z) else d <= CFG.BASE_RADIUS
 						if S.guardsDead and b.isPlayer and S.heli ~= nil and valid(S.heli) and Icons.at_heli_height(z) and dist2d(x, y, S.heliPos.x, S.heliPos.y) <= 12.0 then
@@ -4760,14 +4608,14 @@ local function status_tick(dt: number)
 						elseif S.guardsDead and d > CFG.POLICE_ZONE then
 							b.escaped = true -- street escape: crossed the 1 km line
 							S.roundBanked[S.raiderTeam] += b.bag
-						elseif S.setupLeft > 0 and bldg_ready() and in_building(x, y, z, CFG.SETUP_MARGIN) then
+						elseif S.setupLeft > 0 and (in_building(x, y, z, CFG.SETUP_MARGIN) or Icons.x.in_prep(x, y, z, CFG.SETUP_MARGIN)) then
 							-- Setup phase: the building belongs to the guards until the timer runs out.
 							local o = pos_1s_ago(b, false) or b.lastOut
 							if o ~= nil then
 								set_ped_pos(h, o.x, o.y, o.z)
 							else
-								local ox, oy = outside_point(x, y)
-								set_ped_pos(h, ox, oy, bldg_ground_z() + 0.5)
+								local ox, oy = outside_point(x, y, if Icons.x.in_prep(x, y, z, CFG.SETUP_MARGIN) then marks.prepzone else nil)
+								set_ped_pos(h, ox, oy, if bldg_ready() then bldg_ground_z() + 0.5 else z)
 							end
 						elseif not S.guardsDead and on_roof(x, y, z) then
 							put_back(h, b, true) -- the roof opens to raiders only once every guard is dead
@@ -4798,6 +4646,12 @@ local function status_tick(dt: number)
 							if in_building(x, y, z) and not on_roof(x, y, z) then
 								b.last = { x = x, y = y, z = z }
 								remember(b, x, y, z, true)
+							elseif not on_roof(x, y, z) and Icons.x.in_prep(x, y, z) then
+								remember(b, x, y, z, true) -- out in the prep zone: allowed until the prep is over
+								if b.isPlayer and S.setupLeft <= 6.0 and not Icons.x.prepWarned then
+									Icons.x.prepWarned = true
+									pcall(vise.subtitle.show, "Prep is almost over: get back inside the building", 4000)
+								end
 							else
 								put_back(h, b, false)
 							end
@@ -4887,6 +4741,7 @@ local function round_tick(dt: number)
 		spawn_tick(dt)
 		update_heli()
 		update_raider_car()
+		Icons.x.blocks_tick()
 		loot_props_tick()
 		local ready = true
 		for _, b in S.bots do
@@ -4903,7 +4758,8 @@ local function round_tick(dt: number)
 				end
 			end
 			S.t_round = 0.0
-			S.setupLeft = CFG.SETUP_TIME
+			S.setupLeft = if S.lootTest then 0.05 else CFG.SETUP_TIME
+			Icons.x.prepWarned = false
 			S.roundTag = string.format("ROUND %d — SETUP %d s: guards fortify the base, raiders wait outside", S.round, math.floor(CFG.SETUP_TIME))
 			dbg(string.format("round %d setup phase %d s", S.round, math.floor(CFG.SETUP_TIME)))
 			local cp, cg = census.peds, census.goods
@@ -4917,6 +4773,11 @@ local function round_tick(dt: number)
 			S.setupLeft -= dt
 			if S.setupLeft <= 0 then
 				S.setupLeft = 0.0
+				for _, b in S.bots do
+					if bot_role(b) == "guard" then
+						b.hist = nil -- spots out in the prep zone no longer count as inside
+					end
+				end
 				S.roundTag = string.format("ROUND %d — SETUP OVER: raiders, go!", S.round)
 				pcall(vise.subtitle.show, "Setup over — raiders can enter the building", 3000)
 				dbg(string.format("round %d setup over", S.round))
@@ -4955,7 +4816,19 @@ local function round_tick(dt: number)
 		tick_police_car(dt)
 		update_heli()
 		update_raider_car()
+		Icons.x.blocks_tick()
 		loot_props_tick()
+		if S.lootTest and not S.lootPlaced and #propJobs == 0 and S.setupLeft <= 0 then
+			local mePed = player_ped()
+			for _, sp in S.lootSpots do
+				if mePed ~= nil and #sp.props > 0 then
+					S.lootPlaced = true
+					set_ped_pos(mePed, sp.x, sp.y, sp.z)
+					dbg(string.format("loot practice ready: you stand at %d packages", #sp.props))
+					break
+				end
+			end
+		end
 		S.aiClock += dt
 		if S.aiClock >= AI_STEP then
 			tick_ai(S.aiClock)
@@ -4997,6 +4870,7 @@ local function fmt_time(sec: number): string
 end
 
 vise.ui.on_hud(function()
+	pcall(Icons.x.wall_draw)
 	if not S.hudOn then
 		return
 	end
@@ -5005,7 +4879,7 @@ vise.ui.on_hud(function()
 		lines = {
 			"PROJECT THRAXA — 6 start | 7 end round (hold 7: end match) | 8 hide HUD",
 			string.format(
-				"MARK: %s (raider %d | police %d | guard %d | heli %d | car %d | building corners %d | loot %d) — 9 save here | 0 next | - clear",
+				"MARK: %s (raider %d | police %d | guard %d | heli %d | car %d | building corners %d | loot %d | roadblock %d | spikes %d | prepzone corners %d | %s) — 9 save here | 0 next | - clear | ' pink wall %s",
 				MARK_ROLES[markRole],
 				#marks.raider,
 				#marks.police,
@@ -5013,7 +4887,12 @@ vise.ui.on_hud(function()
 				#marks.heli,
 				#marks.car,
 				#marks.building,
-				#marks.loot
+				#marks.loot,
+				#marks.roadblock,
+				#marks.spikes,
+				#marks.prepzone,
+				Icons.x.floor_counts(),
+				if Icons.x.wallOff then "off" else "on"
 			),
 			if bldg_ready() then string.format("Building lock-in: ON (%d points, joined in the order you walked them)", #marks.building) else "Building lock-in: OFF — walk the outer walls and mark each corner in order",
 			"= in a vehicle: remove that vehicle every round | = on foot next to goods: remove those goods every round",
@@ -5025,7 +4904,7 @@ vise.ui.on_hud(function()
 			elseif S.firstHit then string.format("POLICE in %s", fmt_time(CFG.POLICE_DELAY - S.policeTimer))
 			else "POLICE: waiting for first hit"
 		lines = {
-			string.format("PROJECT THRAXA  Round %d/%d  [%s]  %s   (7 end round | hold 7 end match)", S.round, CFG.ROUNDS, S.state, fmt_time(S.t_round)),
+			string.format("PROJECT THRAXA  Round %d/%d  [%s]  %s   (7 end round | hold 7 end match | ' pink wall)", S.round, CFG.ROUNDS, S.state, fmt_time(S.t_round)),
 			string.format(
 				"Guards(%s) alive %d | Raiders(%s) alive %d | Police alive %d",
 				S.guardTeam,
@@ -5041,7 +4920,7 @@ vise.ui.on_hud(function()
 				police
 			),
 			string.format("TOTAL  A $%d | B $%d | Police $%d", S.banked.A, S.banked.B, S.banked.P),
-			if S.setupLeft > 0 then string.format("SETUP %s — guards fortify inside | raiders wait outside | roof closed", fmt_time(S.setupLeft + 0.99))
+			if S.setupLeft > 0 then string.format(if #marks.prepzone >= 3 then "PREP %s — guards may use the whole pink zone | raiders wait outside it | roof closed" else "SETUP %s — guards fortify inside | raiders wait outside | roof closed", fmt_time(S.setupLeft + 0.99))
 				elseif S.raiderLock then "RAIDERS LOCKED IN THE BUILDING | roof closed until every guard is dead"
 				elseif S.guardsDead then "Building open — roof heli open to raiders, or escape 1 km by street"
 				else "Roof closed until every guard is dead",
@@ -5050,7 +4929,7 @@ vise.ui.on_hud(function()
 		for _, b in S.bots do
 			if b.isPlayer then
 				lines[#lines + 1] = if bot_role(b) == "raider"
-					then string.format("YOU: raider | %s%s", bags_text(b), if b.bags > 0 and not bag_room(b) then "  FULL — get out" else "")
+					then "YOU: raider" .. (if b.bags > 0 and not bag_room(b) then " | BAGS FULL — get out" else "")
 					else "YOU: " .. bot_role(b)
 				if bot_role(b) == "raider" and b.handle ~= nil then
 					local px, py, pz = coords(b.handle)
@@ -5195,7 +5074,7 @@ end
 -- Started by the event "thraxa:selftest" (scripts/thraxa_selftest.luau sends it).
 -- The player is made invincible for the test and put back where they stood afterwards.
 -- ============================================================================
-type SelfTest = { step: number, t: number, start: { x: number, y: number, z: number }?, results: { string }, fails: number, sweeps0: number, startBagsPot: number, propsBefore: number, ff0: number, spot: LootSpot?, promptChecked: boolean, bot: string?, calm0: number, setupAt: number, ok1: boolean, ok2: boolean, takes: number, worn: boolean, quick: boolean, fight: boolean, fv: number, fc: { number }, fc0: number, ftarget: string?, fflags: number, mark: boolean, savedB: { any }, markN: number, role0: number, userB: { any }? }
+type SelfTest = { step: number, t: number, start: { x: number, y: number, z: number }?, results: { string }, fails: number, sweeps0: number, startBagsPot: number, propsBefore: number, ff0: number, spot: LootSpot?, promptChecked: boolean, bot: string?, calm0: number, setupAt: number, ok1: boolean, ok2: boolean, takes: number, worn: boolean, quick: boolean, fight: boolean, fv: number, fc: { number }, fc0: number, ftarget: string?, fflags: number, mark: boolean, savedB: { any }, markN: number, role0: number, userB: { any }?, blocks: boolean?, cars: boolean, riders: { string }?, ridersMax: number?, bank: { r: number, g: number, p: number }? }
 local ST: SelfTest? = nil
 
 local function st_log(ok: boolean?, msg: string)
@@ -5349,10 +5228,29 @@ local function selftest_tick(dt: number)
 				end
 			end
 			st.step, st.t = 90, 0.0
+		elseif st.t > 3.0 and st.cars then -- photos of the police car candidates, no match
+			st.step, st.t = 120, 0.0
+		elseif st.t > 3.0 and st.blocks then -- road block, spikes and prep zone, on test marks (never saved)
+			local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+			local z = 0.0
+			for _, p in marks.building do
+				x0, y0, x1, y1, z = math.min(x0, p.x), math.min(y0, p.y), math.max(x1, p.x), math.max(y1, p.y), p.z
+			end
+			x0, y0, x1, y1 = x0 - 10, y0 - 10, x1 + 10, y1 + 10
+			Icons.x.tt = { rb = marks.roadblock, sp = marks.spikes, pz = marks.prepzone, x0 = x0, y0 = y0, x1 = x1, y1 = y1, z = z }
+			marks.roadblock = { { x = -6450.0, y = 3949.0, z = 17.0, h = math.pi / 2 } }
+			marks.spikes = { { x = -6560.0, y = 3947.0, z = 11.0, h = math.pi / 2 } }
+			marks.prepzone = { { x = x0, y = y0, z = z }, { x = x1, y = y0, z = z }, { x = x1, y = y1, z = z }, { x = x0, y = y1, z = z } }
+			start_match()
+			st.step, st.t = 100, 0.0
 		elseif st.t > 3.0 then
 			start_match()
 			st.step, st.t = 2, 0.0
 		end
+	elseif st.step >= 120 then
+		Icons.x.cars_test(st)
+	elseif st.step >= 100 and st.step < 110 then
+		Icons.x.blocks_test(st)
 	elseif st.step == 90 then -- building marking is on: put a waypoint near the first corner
 		if st.t > 1.5 then
 			local c = marks.building[1]
@@ -5802,7 +5700,10 @@ local function selftest_tick(dt: number)
 			local rest: { [string]: number } = {}
 			Icons.restZ = rest
 			for _, h in sp.props do
-				local _, _, hz = coords(h)
+				local hx, hy, hz = coords(h)
+				if hx ~= nil then
+					Icons.restXY[h] = { hx, hy }
+				end
 				rest[h] = if type(hz) == "number" then hz else 0.0
 				pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, -1.0)
 			end
@@ -5871,11 +5772,15 @@ local function selftest_tick(dt: number)
 				st_log(lowest >= sp.z - 3.5 and highest <= sp.z - 0.25, string.format("packages at that spot rest between z %.2f and %.2f (floor about %.2f)", lowest, highest, sp.z - 1.0))
 				local fell, n = 0.0, 0
 				for _, h in sp.props do
-					local _, _, hz = coords(h)
+					local hx, hy, hz = coords(h)
 					local z0 = (Icons.restZ or {})[h]
 					if type(hz) == "number" and z0 ~= nil then
 						fell = math.max(fell, z0 - hz)
 						n += 1
+						local xy = Icons.restXY[h]
+						if z0 - hz > 0.1 and xy ~= nil then
+							dbg(string.format("package %d fell %.2f m to z %.2f, %.2f m sideways", n, z0 - hz, hz, dist2d(hx or 0, hy or 0, xy[1], xy[2])))
+						end
 					end
 				end
 				st_log(n > 0 and fell < 0.1, string.format("no package floats: pushed down, the %d packages fell %.2f m at most (%d put back)", n, fell, Icons.lootResets))
@@ -5895,6 +5800,7 @@ local function selftest_tick(dt: number)
 			local bag = if pb ~= nil then pb.bag else -1
 			local bags = if pb ~= nil then pb.bags else -1
 			st_log(bag == 2 * CFG.BAG_MAX and bags == 2, string.format("5 packages: first bag topped up to $20k, then a second bag filled: %d bags, $%d (want 2, $%d)", bags, bag, 2 * CFG.BAG_MAX))
+			st_log(S.clock - Icons.shutT < 0.5, "bags full by the goods: the pickup button is kept from the game")
 			st_log(S.bagsOut == CFG.BAGS_PER_ROUND, string.format("bags in play this round %d/%d", S.bagsOut, CFG.BAGS_PER_ROUND))
 			st_log(S.pot == st.startBagsPot - 5 * CFG.ITEM_VALUE, string.format("pot %d -> %d", st.startBagsPot, S.pot))
 			st_log(sp ~= nil and #sp.props == st.propsBefore - 5, string.format("packages at that spot %d -> %d", st.propsBefore, if sp ~= nil then #sp.props else -1))
@@ -6050,6 +5956,13 @@ local function selftest_tick(dt: number)
 		end
 		if arrived == CFG.POLICE_CARS or st.t > 150.0 then
 			st_log(arrived == CFG.POLICE_CARS, string.format("police cars on scene: %d/%d after %.0f s", arrived, CFG.POLICE_CARS, st.t))
+			for k = 1, CFG.POLICE_CARS do
+				local c = S.policeCars[k]
+				if c ~= nil and valid(c) then
+					st_log(Icons.sirenOn[k] == true, string.format("police car %d drove in with its siren on (now %s)", k, tostring(ask("VEHICLE::IS_VEHICLE_SIREN_ON", "h->b", c))))
+					st_log(Icons.sirenHeard[k] == true, string.format("police car %d: siren sounded on the way", k))
+				end
+			end
 			local c1 = S.policeCars[1]
 			local x1: number?, y1: number = nil, 0.0
 			if c1 ~= nil and valid(c1) then
@@ -6082,7 +5995,7 @@ local function selftest_tick(dt: number)
 					end
 				end
 			end
-			st_log(alive == 5 and out == alive, string.format("officers alive %d, out of their cars %d", alive, out))
+			st_log(alive > 0 and out == alive, string.format("officers alive %d (the rest fell in the fight), out of their cars %d", alive, out))
 			-- Like a real fight: two guards die before the round ends (their bodies must not stay).
 			local killed = 0
 			for _, b in S.bots do
@@ -6162,6 +6075,13 @@ local function selftest_tick(dt: number)
 				st_teleport(S.heliPos.x + 5.0, S.heliPos.y, S.heliPos.z + 0.5)
 				st.t = 0.0
 				st.promptChecked = false
+			elseif st.takes > CFG.RAIDER_CARS + 1 and st.takes <= CFG.RAIDER_CARS + 1 + CFG.POLICE_CARS and not st.quick and valid(S.policeCars[st.takes - CFG.RAIDER_CARS - 1]) then -- a police car
+				local okr, _, _, yaw = N("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+				local a = if okr and type(yaw) == "number" then yaw else 0.0
+				local cx, cy, cz = coords(S.policeCars[st.takes - CFG.RAIDER_CARS - 1])
+				st_teleport((cx or 0.0) + math.sin(a) * 6.0, cy - math.cos(a) * 6.0, cz + 0.5)
+				st.t = 0.0
+				st.promptChecked = false
 			else
 				local hz = if S.heli ~= nil then Icons.height(S.heli) else nil
 				st_log(nil, string.format("heli %.2f m over the roof", hz or -1.0))
@@ -6171,6 +6091,7 @@ local function selftest_tick(dt: number)
 					return
 				end
 				end_round("forced")
+				st.bank = { r = S.roundBanked.B, g = S.pot - S.roundBanked.P, p = S.roundBanked.P }
 				st.step, st.t = 8, 0.0
 			end
 		elseif st.t > 2.5 and not st.promptChecked then
@@ -6186,6 +6107,31 @@ local function selftest_tick(dt: number)
 					string.format("%.0f m from getaway car %d: on the ground (%.2f m, pitch %.0f, roll %.0f)", away, st.takes, up or -1.0, pitch, roll))
 			end
 			dbg("SELFTEST SNAP car" .. tostring(st.takes))
+			if st.takes == CFG.RAIDER_CARS and rc ~= nil and valid(rc) then -- four passengers beside a driver?
+				local riders: { string } = {}
+				st.riders = riders
+				st.ridersMax = 0
+				for _, b in S.bots do
+					local h = b.handle
+					if h ~= nil and not b.isPlayer and not b.dead and valid(h) and #riders < 4 and bot_role(b) ~= "guard" then -- (guards are pulled back into the building)
+						pcall(N, "PED::SET_PED_INTO_VEHICLE", "h,h,i32->", h, rc, #riders)
+						table.insert(riders, h)
+					end
+				end
+			end
+		elseif st.t <= 3.0 and st.riders ~= nil then -- the most seated at once (a fighting bot climbs out again)
+			local n = 0
+			for _, h in st.riders do
+				n += if ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", h, false) then 1 else 0
+			end
+			st.ridersMax = math.max(st.ridersMax or 0, n)
+		elseif st.riders ~= nil then
+			local n = st.ridersMax or 0
+			for _, h in st.riders do
+				pcall(N, "TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", h, false, false)
+			end
+			st_log(if #st.riders == 4 then n == 4 else nil, string.format("the raiders' van seats a driver and %d passengers (%d tried)", n, #st.riders))
+			st.riders = nil
 		end
 	elseif st.step == 8 then -- round 2: the player is a guard now
 		if S.state == "active" and S.round == 2 then
@@ -6195,6 +6141,27 @@ local function selftest_tick(dt: number)
 				local pb = st_player_bot()
 				st_log(pb ~= nil and bot_role(pb) == "guard", "round 2: you are " .. (if pb ~= nil then bot_role(pb) else "?"))
 				st_log(S.setupLeft > 0, string.format("round 2 setup phase running: %.0f s left", S.setupLeft))
+				local ga, rb = 0, 0
+				for _, b in S.bots do
+					local okg, g = N("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->u32", b.handle or "")
+					if okg and g == group_of(bot_role(b)) then
+						ga += if b.team == "A" and bot_role(b) == "raider" then 1 else 0
+						rb += if b.team == "B" and bot_role(b) == "guard" then 1 else 0
+					end
+				end
+				st_log(ga == 5 and rb == 5, string.format("round 2 sides switched: %d of team A raid, %d of team B guard (want 5, 5)", ga, rb))
+				local k = st.bank
+				if k ~= nil then
+					st_log(k.r > 0 and S.banked.B == k.r and S.banked.A == k.g and S.banked.P == k.p,
+						string.format("round 1 money is in the totals: raiders (B) $%d, guards (A) $%d, police $%d (want $%d, $%d, $%d)", S.banked.B, S.banked.A, S.banked.P, k.r, k.g, k.p))
+				end
+				local carried = 0
+				for _, b in S.bots do
+					carried += b.bags
+				end
+				st_log(carried == 0 and S.pot == CFG.POT and S.bagsOut == 0 and #Drops.list == 0,
+					string.format("round 2 starts clean: pot $%d, bags carried %d, bags used %d, bags on the floor %d", S.pot, carried, S.bagsOut, #Drops.list))
+				st_log(Drops.kits(me or "")[Drops.LOOT_BAG] == nil, "no game loot bag on your shoulder in round 2")
 				local open = 0
 				for _, s2 in S.lootSpots do
 					for _, h in s2.props do
@@ -6247,7 +6214,7 @@ local function selftest_tick(dt: number)
 			elseif st.ff0 >= 0 and st.t >= 60.0 then
 				st_log(S.ffHits == st.ff0, string.format("teammate (guard) hits on you in round 2: %d", S.ffHits - st.ff0))
 				st_log(S.ffCalm - st.calm0 <= 3, string.format("guard teammates that turned on you in 36 s of fighting: %d", S.ffCalm - st.calm0))
-				st_log(S.lastSweep.found == 0, string.format("round 2 gang/world peds near the base: %d", S.lastSweep.found))
+				st_log(S.lastSweep.back == 0 and S.lastSweep.near == 0, string.format("round 2 gang/world peds within 60 m of the base: %d, back after removal: %d (walk-ins removed: %d)", S.lastSweep.near, S.lastSweep.back, S.lastSweep.found))
 				st_log(census.last == 0, string.format("round 2 census: game peds in/around the building: %d", census.last))
 				st_cars_at_marks("round 2 ")
 				-- End the whole match like holding 7.
@@ -6268,8 +6235,8 @@ local function selftest_tick(dt: number)
 			local hx, hy, hz = heli_spot()
 			st_log(not st_vehicle_near(MODEL_HELI, hx, hy, hz, 20.0), "no heli left on the roof after the match")
 			local px, py, pz = police_car_spot(1)
-			st_log(not st_vehicle_near(MODEL_POLICE_CAR, CFG.MOTEL.x, CFG.MOTEL.y, base_z(), 100.0), "no police car left at the motel after the match")
-			st_log(not st_vehicle_near(MODEL_POLICE_CAR, px, py, pz, 40.0), "no police car left at the police start after the match")
+			st_log(not st_vehicle_near(Icons.SUV, CFG.MOTEL.x, CFG.MOTEL.y, base_z(), 100.0) and not st_vehicle_near(MODEL_POLICE_CAR, CFG.MOTEL.x, CFG.MOTEL.y, base_z(), 100.0), "no police car left at the motel after the match")
+			st_log(not st_vehicle_near(Icons.SUV, px, py, pz, 40.0) and not st_vehicle_near(MODEL_POLICE_CAR, px, py, pz, 40.0), "no police car left at the police start after the match")
 			st_log(S.vlookFaults == 0, string.format("no vehicle lookup faulted during the match (%d)", S.vlookFaults))
 			local start = st.start
 			if start ~= nil then
@@ -6296,9 +6263,57 @@ vise.events.on("thraxa:selftest", function(payload: any)
 	end
 	Icons.restZ, Icons.lootResets = nil, 0
 	Icons.kick = nil
-	ST = { step = 0, t = 0.0, start = nil, results = {}, fails = 0, sweeps0 = 0, startBagsPot = 0, propsBefore = 0, ff0 = -1, spot = nil, promptChecked = false, bot = nil, calm0 = 0, setupAt = 0.0, ok1 = false, ok2 = false, takes = 0, worn = false, quick = payload == "quick", fight = payload == "fight", fv = 0, fc = {}, fc0 = 200, ftarget = nil, fflags = 0, mark = payload == "mark", savedB = {}, markN = 0, role0 = 1, userB = nil }
+	ST = { step = 0, t = 0.0, start = nil, results = {}, fails = 0, sweeps0 = 0, startBagsPot = 0, propsBefore = 0, ff0 = -1, spot = nil, promptChecked = false, bot = nil, calm0 = 0, setupAt = 0.0, ok1 = false, ok2 = false, takes = 0, worn = false, quick = payload == "quick", fight = payload == "fight", fv = 0, fc = {}, fc0 = 200, ftarget = nil, fflags = 0, mark = payload == "mark", blocks = payload == "blocks", cars = payload == "cars", savedB = {}, markN = 0, role0 = 1, userB = nil }
 	dbg("SELFTEST INFO: requested" .. (if payload == "quick" then " (quick: packages and bag only)" else ""))
 end)
+
+-- Loot practice (tools/loot_practice.sh): a match with you alone as a raider, put at the goods.
+vise.events.on("thraxa:loottest", function()
+	if ST ~= nil then
+		return
+	end
+	if S.active then
+		stop_match(false)
+	end
+	S.lootTest, S.lootPlaced = true, false
+	start_match()
+	S.lootTest = S.active
+	dbg("loot practice: " .. (if S.active then "starting" else "not started: " .. S.roundTag))
+end)
+
+Icons.x.init({
+	CFG = CFG,
+	Icons = Icons,
+	MODEL_POLICE_CAR = MODEL_POLICE_CAR,
+	N = N,
+	S = S,
+	WorldNav = WorldNav,
+	ask = ask,
+	bot_role = bot_role,
+	coords = coords,
+	dbg = dbg,
+	return_vehicle = return_vehicle,
+	dist2d = dist2d,
+	find_object = find_object,
+	get_vehicle = get_vehicle,
+	in_building = in_building,
+	in_outline = in_outline,
+	marks = marks,
+	mm3 = mm3,
+	player_ped = player_ped,
+	player_vehicle = player_vehicle,
+	seg_dist = seg_dist,
+	set_ped_pos = set_ped_pos,
+	st_bot_of = st_bot_of,
+	st_log = st_log,
+	st_teleport = st_teleport,
+	stop_match = stop_match,
+	valid = valid,
+	vehicle_failed = vehicle_failed,
+	role = function(): string
+		return MARK_ROLES[markRole]
+	end,
+})
 
 local junkVeh: string? = nil
 
@@ -6310,6 +6325,11 @@ vpoolHook.centres = function(): { { number } }
 	local c: { { number } } = { { m.x, m.y, base_z(), 60.0 }, { hx, hy, hz, 40.0 }, { px, py, pz, 60.0 } }
 	for _, cm in marks.car do
 		table.insert(c, { cm.x, cm.y, cm.z, 15.0 })
+	end
+	for _, list in { marks.roadblock, marks.spikes } do
+		for _, p in list do
+			table.insert(c, { p.x, p.y, p.z, 12.0 })
+		end
 	end
 	return c
 end
@@ -6351,14 +6371,15 @@ vise.on_tick(function(dt: number)
 
 		sweep_helis() -- remove strays left by older versions
 	end
+	if vise.input.just_pressed(222) then -- ' : pink wall on/off. Never 186, 218 or 219 ([): The Contractor's helper takes a read of those as "hold the game's controls", and you can't leave a car
+		Icons.x.wall_toggle()
+	end
 	if vise.input.just_pressed(57) then -- 9: save a spawn here
 		mark_here()
 	end
 	if vise.input.just_pressed(48) then -- 0: next team to mark
 		markRole = (markRole % #MARK_ROLES) + 1
-		S.roundTag = if MARK_ROLES[markRole] == "building"
-			then "Marking the building: hold Y and shoot a corner, aim + 9, or put a waypoint on the map (each = the next corner). - takes back the last"
-			else "Marking spawns for: " .. MARK_ROLES[markRole]
+		S.roundTag = Icons.x.MARK_HELP[MARK_ROLES[markRole]] or "Marking spawns for: " .. MARK_ROLES[markRole]
 	end
 	-- minus: tap = take back the last mark of this kind, hold 2 s = clear them all
 	if vise.input.is_down(189) then
@@ -6381,6 +6402,7 @@ vise.on_tick(function(dt: number)
 	end
 	Icons.shot_tick()
 	Icons.mark_tick()
+	Icons.x.wall_tick()
 	if vise.input.just_pressed(187) then -- "=": remove the vehicle you're sitting in, every round from now on
 		local v = player_vehicle()
 		if v ~= nil then

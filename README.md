@@ -9,14 +9,17 @@ A 5v5v5 competitive heist mode for GTA VI, built on the VISE Luau runtime (Vodka
 ## Features (prototype)
 - 6-round matches with role swaps and a running money total per team
 - 100k pot per round in drug packages (weed and pills, $5k each) on one of the marked loot spots, picked at random each round; the base's own game loot is removed
-- Packages ($5k each, the game's own loot value) are taken through the game's own interaction prompt into the game's bag. A bag holds $20k; each raider carries up to 2 bags, and the team may start 5 bags per round. A dead raider drops their bags for teammates to pick up
+- Packages ($5k each, a value the mod keeps) are taken through the game's own interaction prompt, and the game puts its shoulder bag on you until the next round. A bag holds $20k; each raider carries up to 2 bags, and the team may start 5 bags per round. A dead raider drops their bags for teammates to pick up
 - Every guard and raider spawns on their own marked spot (5 per team)
-- 30-second setup phase each round: guards fortify inside the building, raiders wait outside
-- Police dispatch 1 minute after the first real hit: 3 cars with sirens
+- 30-second prep each round: guards fortify inside the building, or anywhere in the marked prep zone if there is one; raiders wait outside. After it guards are locked in the building
+- A see-through pink wall shows the zone line in force: the prep zone (or building) during the prep, then the building line when you are close to it. It is an overlay, so it also shows through things in front of it
+- Marked road blocks (two police SUVs nose to nose, headlights on; their roof lights do not flash in this game version) and spike traps (strips across the road with a police car beside them; they burst the tyres of your car and the raiders' vans), there from the start of the round
+- Up to 3 closed floor zones: areas nobody may enter, each on one floor only; the floors above and below stay open
+- Police dispatch 1 minute after the first real hit: 3 marked police Buffalo sedans with sirens, from the marked police spot
 - Zones: guards stay inside the building; each raider is locked in from the moment they enter, until all guards are dead; police locked in the 1 km zone once they enter. Anyone who crosses the building line is put back where they stood 1 second earlier
 - Bots are armed (guards and raiders: SMG + pistol, police: carbine + pistol) and fight each other and you
 - The roof is closed to everyone until all guards are dead, then only raiders may go up
-- 3 raider getaway cars, one at each marked car spot, every round, standing level on their wheels; they can't be damaged while empty (the heli, getaway and police cars are made once and reused every round)
+- 3 raider getaway vans (Sojourn, room for the whole team), one at each marked car spot, every round, standing level on their wheels; they can't be damaged while empty (the heli, getaway and police cars are made once and reused every round)
 - Escape by the roof helicopter or by getting 1 km away on the street
 - Police confiscate 25% of what's left if raiders escape past them or they wipe both teams
 - No friendly fire, and teammate bots never turn on you; the area is cleared of world peds and vehicles each round
@@ -26,7 +29,7 @@ Full rules: [DESIGN.md](DESIGN.md)
 
 ## Install
 1. Install VISE into your Vodka release folder.
-2. Copy `scripts/project_thraxa.luau` into `release\scripts\`, and `scripts/lib/thraxa_objects.luau` into `release\scripts\lib\`.
+2. Copy `scripts/project_thraxa.luau` into `release\scripts\`, and both files in `scripts/lib/` (`thraxa_objects.luau`, `thraxa_zones.luau`) into `release\scripts\lib\`.
 3. Start the game. VISE hot-reloads scripts.
 
 To remove it, delete the file. Nothing in the game files is modified.
@@ -37,13 +40,16 @@ To remove it, delete the file. Nothing in the game files is modified.
 | 6 | Start / restart a match |
 | 7 | Tap: end the current round. Hold 2 s: end the match |
 | 8 | Toggle the HUD |
-| 9 | Mark a spot (spawns, loot, up to 3 car spots). Building: aim at a corner and press 9 |
+| 9 | Mark a spot (spawns, loot, up to 3 car spots). Building and prep zone: aim at a corner and press 9. Road block and spike trap (up to 2 each): stand in the middle of the road, face along it, press 9 |
 | 0 | Switch role |
-| Y (hold) + shoot | Building: the spot you shoot is the next corner (one per trigger pull) |
+| ' | Pink wall on/off (the zones still work) |
+| Y (hold) + shoot | Building or prep zone: the spot you shoot is the next corner (one per trigger pull) |
 | - | Tap: take back the last mark. Hold 2 s: clear all marks of this role |
 | = | Flag a vehicle |
 
-**Marking the building:** pick "building" with 0. Corners join in order, A→B→C→…→back to A, drawn as lines in the world and as dots on the map. Add a corner by holding Y and shooting it (the crosshair spot is the corner; one per trigger pull; no wanted level), by aiming at it and pressing 9, or by putting a waypoint on the map: each waypoint becomes the next corner and is cleared for the next one.
+**Closed floor zones** (`floor1` to `floor3`): stand on the floor you want to close and mark at least 3 corners; the zone covers only the floor you stood on.
+
+**Marking the building** (the prep zone works the same way: pick "prepzone"): pick "building" with 0. Corners join in order, A→B→C→…→back to A, drawn as lines in the world and as dots on the map. Add a corner by holding Y and shooting it (the crosshair spot is the corner; one per trigger pull; no wanted level), by aiming at it and pressing 9, or by putting a waypoint on the map: each waypoint becomes the next corner and is cleared for the next one.
 
 ## Contributing
 Help is welcome, especially:
