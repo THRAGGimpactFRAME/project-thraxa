@@ -486,6 +486,7 @@ function X.goods_tick(N: any, player_ped: any, dbg: any)
 		for _, r in job.found do
 			G.known[r.g] = r.n
 		end
+		X.count.taken, X.count.asked = 0, nil
 	elseif job.what == "clean" and G.known ~= nil then
 		local spare = total - G.total0 -- never more than the match brought
 		job.drop = {}
@@ -514,11 +515,679 @@ function X.goods_tick(N: any, player_ped: any, dbg: any)
 	G.job = nil
 end
 
+-- ---- The bag counter --------------------------------------------------------------------------
+-- The game prices weed at $600 and pills at $1,050 and no script can change that, so (the user's
+-- choice, 2026-12-22) its bag row is covered by this one, on a dark plate in the same place:
+-- every package adds ITEM_VALUE, the ring fills up to BAG_MAX, a second bag gets a ring of its own.
+-- X.count_tick takes the packs out of the game's bag right after the pickup, all but one: with none
+-- left the game takes the shoulder bag off your back.
+-- The digits are our own drawing: each is a list of x, y, width, height on a grid 12 high.
+X.DIGITS = {
+	["0"] = { w = 8, up = 0, 1, 0, 6, 1, 0, 1, 8, 1, 0, 2, 3, 8, 5, 2, 3, 8, 0, 10, 8, 1, 1, 11, 6, 1 },
+	["1"] = { w = 7, up = 0, 2, 0, 3, 1, 1, 1, 4, 1, 0, 2, 5, 1, 2, 3, 3, 6, 0, 9, 7, 3 },
+	["2"] = { w = 8, up = 0, 1, 0, 6, 1, 0, 1, 8, 1, 0, 2, 3, 2, 5, 2, 3, 3, 4, 5, 4, 1, 2, 6, 5, 1, 1, 7, 5, 1, 0, 8, 4, 1, 0, 9, 3, 1, 5, 9, 3, 1, 0, 10, 8, 2 },
+	["3"] = { w = 8, up = 0, 1, 0, 6, 1, 0, 1, 8, 1, 0, 2, 3, 1, 5, 2, 3, 2, 3, 4, 4, 2, 3, 6, 5, 1, 5, 7, 3, 3, 0, 8, 3, 2, 0, 10, 8, 1, 1, 11, 6, 1 },
+	["4"] = { w = 8, up = 0, 4, 0, 3, 1, 3, 1, 4, 1, 2, 2, 5, 2, 1, 4, 2, 1, 4, 4, 3, 3, 0, 5, 3, 1, 0, 6, 2, 1, 0, 7, 8, 2, 4, 9, 3, 1, 3, 10, 5, 2 },
+	["5"] = { w = 8, up = 0, 0, 0, 8, 2, 0, 2, 3, 2, 5, 2, 3, 1, 0, 4, 7, 1, 0, 5, 8, 1, 0, 6, 3, 1, 5, 6, 3, 4, 0, 8, 3, 2, 0, 10, 8, 1, 1, 11, 6, 1 },
+	["6"] = { w = 8, up = 0, 1, 0, 6, 1, 0, 1, 8, 1, 0, 2, 3, 2, 5, 2, 3, 1, 0, 4, 7, 1, 0, 5, 8, 1, 0, 6, 3, 4, 5, 6, 3, 4, 0, 10, 8, 1, 1, 11, 6, 1 },
+	["7"] = { w = 8, up = 0, 0, 0, 8, 2, 0, 2, 3, 1, 5, 2, 3, 2, 4, 4, 3, 2, 3, 6, 3, 2, 2, 8, 3, 2, 1, 10, 5, 2 },
+	["8"] = { w = 8, up = 0, 1, 0, 6, 1, 0, 1, 8, 1, 0, 2, 3, 2, 5, 2, 3, 2, 1, 4, 6, 2, 0, 6, 8, 1, 0, 7, 3, 3, 5, 7, 3, 3, 0, 10, 8, 1, 1, 11, 6, 1 },
+	["9"] = { w = 8, up = 0, 1, 0, 6, 1, 0, 1, 8, 1, 0, 2, 3, 4, 5, 2, 3, 4, 0, 6, 8, 1, 1, 7, 7, 1, 5, 8, 3, 2, 0, 9, 3, 1, 0, 10, 8, 1, 1, 11, 6, 1 },
+	["$"] = { w = 8, up = 1, 3, 0, 2, 1, 1, 1, 6, 1, 0, 2, 8, 1, 0, 3, 3, 1, 5, 3, 3, 1, 0, 4, 4, 1, 0, 5, 7, 1, 1, 6, 7, 1, 4, 7, 4, 1, 0, 8, 3, 2, 5, 8, 3, 2, 0, 10, 8, 1, 1, 11, 6, 1, 3, 12, 2, 1 },
+	[","] = { w = 4, up = 0, 1, 9, 3, 3, 1, 12, 2, 1, 1, 13, 1, 1 },
+} :: { [string]: any }
+X.bagText = "" -- what the counter shows now (self-test)
+function X.bag_draw(fills: { number }, total: number, max: number)
+	local ui: any = vise.ui
+	X.bagText = ""
+	if #fills == 0 then
+		return
+	end
+	local okv, gw0: any, gh0: any = pcall(ui.viewport_size)
+	local vw: number, vh: number = 1920, 1080
+	if okv and type(gw0) == "number" and type(gh0) == "number" and gh0 >= 100 then
+		vw, vh = gw0, gh0
+	end
+	local text: string = "$" .. string.reverse((string.gsub(string.reverse(string.format("%d", total)), "(%d%d%d)", "%1,")))
+	text = string.gsub(text, "^%$,", "$")
+	X.bagText = text
+	local k = vh / 1080
+	local u = 2 * k
+	local wide = 0
+	for c in string.gmatch(text, ".") do
+		wide += X.DIGITS[c].w + 1
+	end
+	-- Second row, right under the gun. With Tab held the game puts your two wallets there and the bag third.
+	local okt, tab = pcall((vise :: any).input.is_key_down, 9)
+	local cy = (if okt and tab == true then 216 else 140) * k
+	local cx = vw - 48 * k
+	local left = cx - 38 * k * #fills + 12 * k - wide * u
+	ui.draw_rect(left - 8 * k, cy - 19 * k, cx + 20 * k - left + 8 * k, 38 * k, 0.03, 0.04, 0.05, 0.96, 10 * k)
+	for i = #fills, 1, -1 do -- the bag you are filling on the right, a full one on its left
+		ui.draw_rect(cx - 17 * k, cy - 17 * k, 34 * k, 34 * k, 0.04, 0.09, 0.10, 0.85, 17 * k)
+		local part = math.clamp(fills[i] / max, 0, 1)
+		for s = 0, 39 do
+			local p, q = s / 40 * 2 * math.pi, (s + 1.25) / 40 * 2 * math.pi
+			local on = (s + 0.5) / 40 <= part
+			ui.draw_line(cx + 15 * k * math.sin(p), cy - 15 * k * math.cos(p), cx + 15 * k * math.sin(q), cy - 15 * k * math.cos(q),
+				if on then 0.17 else 0.13, if on then 0.93 else 0.27, if on then 0.85 else 0.28, 1, 3 * k)
+		end
+		ui.draw_rect(cx - 7 * k, cy - 2 * k, 14 * k, 8 * k, 0.17, 0.93, 0.85, 1, 2 * k) -- the bag and its handle
+		ui.draw_line(cx - 4 * k, cy - 2 * k, cx - 3 * k, cy - 6 * k, 0.17, 0.93, 0.85, 1, 2 * k)
+		ui.draw_line(cx - 3 * k, cy - 6 * k, cx + 3 * k, cy - 6 * k, 0.17, 0.93, 0.85, 1, 2 * k)
+		ui.draw_line(cx + 3 * k, cy - 6 * k, cx + 4 * k, cy - 2 * k, 0.17, 0.93, 0.85, 1, 2 * k)
+		cx -= 38 * k
+	end
+	for pass = 1, 2 do -- a dark edge first, then the white digits
+		local x = cx + 12 * k - wide * u
+		for c in string.gmatch(text, ".") do
+			local g = X.DIGITS[c]
+			local top = cy - (6 + g.up) * u
+			for n = 1, #g, 4 do
+				local gx, gy, gw, gh = x + g[n] * u, top + g[n + 1] * u, g[n + 2] * u, g[n + 3] * u
+				if pass == 1 then
+					ui.draw_rect(gx - k, gy - k, gw + 2 * k, gh + 2 * k, 0, 0, 0, 0.8, 0)
+				else
+					ui.draw_rect(gx, gy, gw, gh, 1, 1, 1, 1, 0)
+				end
+			end
+			x += (g.w + 1) * u
+		end
+	end
+end
+
+-- The game's own "+ $600" at the right edge comes about a second after a pickup and stays 4 seconds:
+-- covered by a plate of the same size with what the package is worth in this mode.
+X.DIGITS["+"] = { w = 8, up = 0, 3, 3, 2, 8, 0, 6, 8, 2 }
+X.POP = { from = 0.8, to = 6.0 }
+X.takes = {} :: { number } -- when you took your last packages
+function X.pop_draw(now: number, value: number)
+	local first, last = nil, 0.0
+	for i = #X.takes, 1, -1 do
+		if now - X.takes[i] > X.POP.to or now < X.takes[i] then
+			table.remove(X.takes, i)
+		else
+			first, last = X.takes[i], math.max(last, X.takes[i])
+		end
+	end
+	if first == nil or now - first < X.POP.from then
+		return
+	end
+	local ui: any = vise.ui
+	local ok, vw: any, vh: any = pcall(ui.viewport_size)
+	if not ok or type(vw) ~= "number" or type(vh) ~= "number" or vh < 100 then
+		vw, vh = 1920, 1080
+	end
+	local k = vh / 1080
+	local u, x = 2 * k, vw - 150 * k
+	ui.draw_rect(vw - 195 * k, 406 * k, 180 * k, 46 * k, 0.03, 0.04, 0.05, 0.96, 10 * k)
+	for c in string.gmatch("+$" .. string.format("%d,%03d", value // 1000, value % 1000), ".") do
+		local g = X.DIGITS[c]
+		for n = 1, #g, 4 do
+			ui.draw_rect(x + g[n] * u, 416 * k + (g[n + 1] - g.up) * u, g[n + 2] * u, g[n + 3] * u, 1, 1, 1, 1, 0)
+		end
+		x += (g.w + 1) * u
+	end
+end
+-- Every real press of F by the goods and what came of it (a press that does nothing shows in the log).
+X.fDown = false
+X.fAt = nil :: any
+function X.f_watch(S: any, may: boolean, up: number)
+	local f = vise.input.is_down("F")
+	if f ~= X.fDown then
+		X.fDown = f
+		if f and up > 0 then
+			X.fAt = { t = S.clock, n = S.promptsMade, may = may, up = up, since = S.clock - S.cash.takeT, held = 0.0 }
+		elseif X.fAt ~= nil and X.fAt.held == 0.0 then
+			X.fAt.held = S.clock - X.fAt.t
+		end
+	end
+	local a = X.fAt
+	if a ~= nil and (S.promptsMade > a.n or S.clock - a.t > 3.5) then
+		X.T.dbg(string.format("F by the goods: %s after %.1f s (allowed %s, %d in reach, held %.2f s, last pickup %.1f s before)",
+			if S.promptsMade > a.n then "taken" else "NOTHING", S.clock - a.t, tostring(a.may), a.up, a.held, math.min(a.since, 999.0)))
+		X.fAt = nil
+	end
+end
+
+-- ---- Keys: none of them is used by the game (VODKA), Kerosene, The Contractor, ViceHook, ReShade or the
+-- frame generation menu. Only codes named in contractor_keys.luau; never 186, 218 or 219. ----
+X.KEYS = {
+	start = 0x37, -- 7: start a match (Page Up and Page Down change the station of Custom Radio)
+	stop = 0x30, -- 0: end the round, held 2 s the match
+	side = 0x54, -- T: choose your side
+	hud = 0x2E, -- Delete: hide the text
+	wall = 0xDE, -- ': pink wall
+	save = 0x39, -- 9: save a mark here (M opens the game's map)
+	role = 0x38, -- 8: the next kind of mark (Z opens the phone)
+	undo = 0xBF, -- /: take back the last mark, held 2 s all of that kind
+	flag = 0x36, -- 6: remove this vehicle or these goods every round
+}
+-- ---- Your side: guard, raider or police, chosen before a match (guards and raiders still swap every round) ----
+X.lootBlips = {} :: { [any]: number } -- loot spot -> its marker
+X.SIDES = { "raider", "guard", "police" }
+X.SEAT = { raider = { "B", 1 }, guard = { "A", 1 }, police = { "P", 5 } } :: { [string]: { any } } -- the police one has car 3 to themself
+X.side = "raider"
+X.forced = false -- the tests always play the raider
+do
+	local ok, kept = pcall(vise.storage.get, "thraxa_side")
+	if ok and type(kept) == "string" and X.SEAT[kept] ~= nil then
+		X.side = kept
+	end
+end
+function X.side_next()
+	X.side = X.SIDES[(table.find(X.SIDES, X.side) or 1) % #X.SIDES + 1]
+	pcall(vise.storage.set, "thraxa_side", X.side)
+end
+function X.title(): string
+	return string.format("PROJECT THRAXA — YOUR SIDE: %s (T changes it) | 7 start | 0 end round (hold: end match) | DELETE hide this", string.upper(X.side))
+end
+function X.is_you(team: string, i: number): boolean
+	local seat = X.SEAT[if X.forced or X.T.S.lootTest then "raider" else X.side]
+	return seat[1] == team and seat[2] == i
+end
+-- As police you wait outside until the call comes, then you sit in your own police car, far out.
+X.myCar = nil :: any -- your police car until it stands on the road: { h, x, y, z, hd, t, at }
+X.rush = false -- side test: no waiting for the call
+function X.police_wait(T: any)
+	local S, me, b = T.S, T.player_ped(), T.me_bot()
+	local c = X.myCar
+	if c ~= nil and S.clock >= c.at then -- made a kilometre off, before the road there was loaded
+		c.at = S.clock + 0.3
+		local gz, hit = T.WorldNav.resolve_ground_z(c.x, c.y, c.z, c.z, { probe_offsets = { 6.0, 12.0, 25.0 }, fallback_heights = {}, use_approx_fallback = false })
+		if hit and c.hits == 0 then -- police cars an older match left on the spot: back to the pool
+			local mine = { [c.h] = true }
+			for _, h in S.policeCars do
+				mine[h] = true
+			end
+			for i = 0, 12 do
+				local r, a = if i == 0 then 0.0 elseif i < 7 then 3.0 else 6.0, i * math.pi / 3
+				for _, flag in T.V_FLAGS do
+					local ok, v = T.Icons.closest_vehicle(c.x + r * math.cos(a), c.y + r * math.sin(a), gz + 0.5, 3.5, T.MODEL_POLICE_CAR, flag)
+					if ok and T.valid(v) and not mine[v] then
+						mine[v] = true
+						T.dbg("a police car left on your spot: " .. (if T.return_vehicle(v) then "put away" else "stays"))
+					end
+				end
+			end
+		end
+		if hit then
+			T.Icons.on_wheels(c.h, c.x, c.y, gz + 1.0, c.hd)
+			c.hits += 1
+			T.dbg(string.format("your police car: on the road at %.1f (it was made at %.1f)", gz, c.z))
+		end
+		if c.hits >= 2 or S.clock > c.t then
+			T.N("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", c.h, false)
+			X.myCar = nil
+		end
+	end
+	if me == nil or b == nil or b.team ~= "P" or b.handle ~= nil or b.dead then
+		return
+	end
+	if S.state == "active" and S.setupLeft <= 0 and not S.firstHit then
+		if X.rush then
+			S.policeTimer = T.CFG.POLICE_DELAY - 2.0
+		end
+		S.firstHit = true -- with you on the police side the clock starts when the prep is over
+		T.dbg("first hit: none needed, you are police")
+	end
+	if X.rush and S.state == "active" and S.setupLeft > 1.0 then
+		S.setupLeft = 1.0
+	end
+	local x, y, z = T.coords(me)
+	local m, w = T.CFG.MOTEL, X.waitAt
+	if x ~= nil and w ~= nil and not S.dispatchStarted and T.dist2d(x, y, m.x, m.y) > 350.0 then
+		if T.ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false) then
+			T.N("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", me, false, false)
+		end
+		T.set_ped_pos(me, w.x, w.y, w.z)
+		return
+	end
+	if x ~= nil and T.in_building(x, y, z) then
+		local ox, oy = T.outside_point(x, y)
+		T.set_ped_pos(me, ox, oy, T.bldg_ground_z() + 0.5)
+		pcall(vise.subtitle.show, "Police wait outside until the call comes", 2500)
+	end
+end
+-- ---- Ordering an attack -------------------------------------------------------------------------
+-- Against you the game's own combat task works. Bot against bot it does not (tested 2026-12-22, 11
+-- ways): the game never takes another bot as the target, and drops the damage of one bot's bullets on
+-- another. So there a bot gets the "walk to X while aiming at Y" task with the shoot flag (0x2, and
+-- 0x40 = the firing pattern counts), and each shot it fires is rolled here for a hit.
+X.handsOff = {} :: { [string]: boolean } -- bots a test drives itself
+X.duels = {} :: { [string]: any } -- [bot] = { o = target, see, seeT, shotT, near }
+X.HIT = { [0x5875B5DC] = 24, [0x9B877501] = 20, [0x298D4E30] = 28 } :: { [number]: number } -- damage of one hit
+X.duelLog = { shots = 0, hits = 0, kills = 0 }
+local FULL_AUTO = 0xC6EE6B4C
+local function sees(T: any, h: string, o: string): boolean
+	local ok, los = T.N("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,i32->b", h, o, 17)
+	return ok and los == true
+end
+local SIGHT_RANGE = 60.0 -- bots only engage enemies they can actually see within this range
+local CLOSE_RANGE = 20.0 -- ...or hear/feel this close
+function X.nearest_enemy(T: any, role: string, h: string): string?
+	local x, y, z = T.coords(h)
+	if x == nil then
+		return nil
+	end
+	-- Police outside the building only stop for an enemy they see close by: they go in after the rest
+	-- (with the full range they stopped and started 40 m out and hardly ever got in).
+	local out = role == "police" and not T.in_building(x, y, z)
+	local hear = if role ~= "police" then CLOSE_RANGE elseif out then 8.0 else 50.0
+	local best, bestD = nil, if out then 25.0 else SIGHT_RANGE
+	local seen, seenD = nil, bestD -- an enemy in sight goes before a nearer one behind a wall or on another floor
+	for _, o in T.S.bots do
+		local oh = o.handle
+		if T.bot_role(o) ~= role and not o.dead and not o.down and not o.escaped and oh ~= nil and T.valid(oh) then
+			local ox, oy, oz = T.coords(oh)
+			if ox ~= nil then
+				local d = T.dist2d(x, y, ox, oy)
+				if d < seenD and sees(T, h, oh) then
+					seen, seenD = oh, d
+				end
+				local far = d + math.max(math.abs(z - oz) - 1.5, 0.0) * 4.0
+				if d < hear and far < bestD then
+					best, bestD = oh, far
+				end
+			end
+		end
+	end
+	return seen or best
+end
+
+local function duel_order(T: any, h: string, d: any)
+	-- The order ends once the bot is where it was sent. In sight: a new spot 2-3 m off every 2 s,
+	-- shooting on the way (closer first when far off); out of sight: walk until the target is seen.
+	d.orderT = T.S.clock
+	local x, y, z = T.coords(h)
+	local a, c, e = T.coords(d.o)
+	if d.see and x ~= nil and a ~= nil then
+		local far = math.max(T.dist2d(x, y, a, c), 0.1)
+		local ux, uy = (a - x) / far, (c - y) / far
+		local side = if math.random() < 0.5 then -1 else 1
+		local fwd = if far > 14.0 and d.role ~= "guard" then 3.0 elseif far < 4.0 then -1.5 else math.random() - 0.5
+		local gx, gy = x + ux * fwd - uy * side * 2.2, y + uy * fwd + ux * side * 2.2
+		if T.in_building(x, y, z) and not T.in_building(gx, gy, z) then -- not out of the building
+			gx, gy = x + ux * fwd + uy * side * 2.2, y + uy * fwd - ux * side * 2.2
+		end
+		T.N("TASK::TASK_GO_TO_COORD_WHILE_AIMING_AT_ENTITY", "h,v3,h,f32,f32,i32,i32,u32,h->", h, gx, gy, z, d.o, 1.0, 0.3, 0, 0x42, FULL_AUTO, string.rep("\0", 16))
+	elseif x ~= nil and a ~= nil and math.abs(z - e) > 1.8 then
+		-- Another floor: the aiming walk only counts metres sideways, so it stopped right under or over
+		-- the target. This one takes the stairs. Guards mostly hold their floor (or the two would swap).
+		if d.role ~= "guard" or math.random() < 0.3 then
+			T.N("TASK::TASK_GO_TO_COORD_ANY_MEANS", "h,v3,f32,h,b,u32,f32->", h, a, c, e - 1.0, if d.role == "guard" then 1.0 else 2.0, string.rep("\0", 16), false, 0, -1.0)
+		end
+	else
+		T.N("TASK::TASK_GO_TO_ENTITY_WHILE_AIMING_AT_ENTITY", "h,h,h,f32,f32,i32,i32,u32->", h, d.o, d.o, if d.role == "guard" then 1.0 else 2.0, 1.5, 0, 0x0, FULL_AUTO)
+	end
+	T.N("PED::SET_PED_KEEP_TASK", "h,b->", h, true)
+end
+-- Where bots have stood in the building: known good places. A raider or officer who has got nowhere for
+-- 12 s with the enemy on another floor (no way up for bots there) is put on one of them near that
+-- enemy, never while you can see it.
+X.crumbs = {} :: { { number } }
+X.stuck = {} :: { [string]: any }
+X.lifts = 0
+function X.crumb(x: number, y: number, z: number)
+	for _, c in X.crumbs do
+		if math.abs(c[3] - z) < 1.0 and (c[1] - x) ^ 2 + (c[2] - y) ^ 2 < 4.0 then
+			return
+		end
+	end
+	if #X.crumbs < 160 then
+		table.insert(X.crumbs, { x, y, z })
+	end
+end
+function X.unstick(T: any, h: string, o: string)
+	local x, y, z = T.coords(h)
+	local a, c, e = T.coords(o)
+	if x == nil or a == nil then
+		return
+	end
+	local now = T.S.clock
+	local k = X.stuck[h]
+	if k == nil or math.abs(z - e) <= 1.8 or math.abs(k.z - z) > 1.5 or T.dist2d(x, y, k.x, k.y) > 3.0 or now - k.seen > 3.0 then
+		X.stuck[h] = { x = x, y = y, z = z, t = now, seen = now }
+		return
+	end
+	k.seen = now
+	local me = T.player_ped()
+	if now - k.t < 12.0 or not T.in_building(x, y, z) or (me ~= nil and sees(T, me, h)) then
+		return
+	end
+	local px, py, pz = nil, 0.0, 0.0
+	if me ~= nil then
+		px, py, pz = T.coords(me)
+	end
+	local best, bestD = nil, 25.0
+	for _, q in X.crumbs do
+		local far = T.dist2d(q[1], q[2], a, c)
+		if math.abs(q[3] - e) < 0.8 and far > 5.0 and far < bestD and (px == nil or T.dist2d(q[1], q[2], px, py) > 12.0 or math.abs(q[3] - pz) > 2.0) then
+			best, bestD = q, far
+		end
+	end
+	k.t = now
+	if best ~= nil then
+		X.lifts += 1
+		T.set_ped_pos(h, best[1], best[2], best[3] + 0.1)
+		X.stuck[h] = nil
+		T.dbg(string.format("a bot stuck a floor away from its enemy: put on that floor, %.0f m from them", bestD))
+	end
+end
+-- Nobody to fight near a raider or officer in the building: off to the nearest enemy left, whatever the floor.
+X.hunts = {} :: { [string]: any } -- [bot] = { o, t, x, y, z }
+function X.hunt(T: any, h: string, role: string): boolean
+	local x, y, z = T.coords(h)
+	if x == nil or not T.in_building(x, y, z) then
+		return false
+	end
+	local now = T.S.clock
+	local k = X.hunts[h]
+	if k ~= nil and T.valid(k.o) then
+		X.unstick(T, h, k.o)
+		if now - k.t < 5.0 then
+			return true
+		end
+	end
+	local best, bestD = nil, 200.0
+	for _, o in T.S.bots do
+		local oh = o.handle
+		if oh ~= nil and T.bot_role(o) ~= role and T.bot_role(o) ~= "police" and not o.dead and not o.down and not o.escaped and T.valid(oh) then
+			local a, c, e = T.coords(oh)
+			if a ~= nil then
+				local far = T.dist2d(x, y, a, c) + math.abs(z - e) * 3.0
+				if far < bestD then
+					best, bestD = oh, far
+				end
+			end
+		end
+	end
+	if best == nil then
+		X.hunts[h] = nil
+		return false
+	end
+	local a, c, e = T.coords(best)
+	if a ~= nil then
+		X.hunts[h] = { o = best, t = now }
+		T.N("TASK::TASK_GO_TO_COORD_ANY_MEANS", "h,v3,f32,h,b,u32,f32->", h, a, c, e - 1.0, 2.0, string.rep("\0", 16), false, 0, -1.0)
+	end
+	return true
+end
+function X.attack(T: any, h: string, target: string)
+	if target == T.player_ped() then
+		X.duels[h] = nil
+		T.N("PED::REGISTER_TARGET", "h,h,b->", h, target, true)
+		T.N("TASK::TASK_COMBAT_PED", "h,h,u32,i32,i32,i32->", h, target, 0, 0, 0, 0)
+		T.N("PED::SET_PED_KEEP_TASK", "h,b->", h, true)
+		return
+	end
+	local role = "raider"
+	for _, b in T.S.bots do
+		if b.handle == h then
+			role = T.bot_role(b)
+		end
+	end
+	local d = { o = target, role = role, see = sees(T, h, target), seeT = T.S.clock, shotT = 0.0, orderT = 0.0, t0 = T.S.clock }
+	X.duels[h] = d
+	duel_order(T, h, d)
+end
+function X.keep(T: any, h: string, target: string): boolean
+	local d = X.duels[h]
+	return (d ~= nil and d.o == target and d.see and T.S.clock - d.t0 < 5.0 and T.valid(target) and (X.down :: any).is(target) ~= true and not T.ask("ENTITY::IS_ENTITY_DEAD", "h->b", target)) == true
+end
+X.down = require("thraxa_down") :: any -- knock-downs and revives
+function X.duel_tick(T: any)
+	X.down.tick(T)
+	local now = T.S.clock
+	for _, b in T.S.bots do
+		local h = b.handle
+		local d = if h ~= nil then X.duels[h] else nil
+		if h == nil or d == nil then
+			continue
+		end
+		if b.dead or b.down or b.target ~= d.o or X.down.is(d.o) or not T.valid(h) or not T.valid(d.o) then
+			X.duels[h] = nil
+			continue
+		end
+		if now - d.seeT >= 0.4 then
+			d.seeT = now
+			local see = sees(T, h, d.o)
+			if d.role ~= "guard" and not see then
+				X.unstick(T, h, d.o)
+			end
+			local cx, cy, cz = T.coords(h)
+			if cx ~= nil and T.in_building(cx, cy, cz) and not T.ask("PED::IS_PED_RAGDOLL", "h->b", h) then
+				X.crumb(cx, cy, cz)
+			end
+			if (see ~= d.see and now - d.orderT >= 1.0) or now - d.orderT >= (if see then 2.0 else 6.0) then
+				d.see = see
+				duel_order(T, h, d)
+			end
+		end
+		if d.see and now - d.shotT >= 0.09 and T.ask("PED::IS_PED_SHOOTING", "h->b", h) then
+			d.shotT = now
+			X.duelLog.shots += 1
+			local x, y = T.coords(h)
+			local a, c = T.coords(d.o)
+			local far = if x ~= nil and a ~= nil then T.dist2d(x, y, a, c) else 99.0
+			if math.random() < (if d.role == "police" then 0.40 else 0.34) * math.clamp(1.1 - far / 60.0, 0.2, 1.0) then
+				local wb = X.wbuf or buffer.create(16)
+				X.wbuf = wb
+				local ok, got = T.N("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", h, wb, 0, false)
+				local gun = if ok and got == true then buffer.readu32(wb, 0) else 0
+				X.duelLog.hits += 1
+				if not X.down.hit(T, d.o, X.HIT[gun] or 24) then
+					T.N("PED::APPLY_DAMAGE_TO_PED", "h,i32,i32,h,b,u32->", d.o, X.HIT[gun] or 24, 0, h, false, gun)
+				end
+			end
+		end
+	end
+end
+-- ---- Police cars ------------------------------------------------------------------------------
+X.carLost = {} :: { [number]: number } -- how often car k vanished before it left
+X.loseCar = 0 -- side test: this car is taken away once
+function X.police_car(T: any, k: number): any -- car k on its mark, ready to drive (nil while the game makes it)
+	local S, I = T.S, T.Icons
+	local px, py, pz, ph = T.police_car_spot(k)
+	local kind = I.POLICE[(k - 1) % #I.POLICE + 1]
+	local car = T.get_vehicle("police" .. k, kind.model, px, py, pz, ph)
+	if car == nil then
+		return nil
+	end
+	T.N("VEHICLE::_APPLY_VEHICLE_PRESET_BY_HASH", "h,u32->", car, kind.preset)
+	T.N("VEHICLE::SET_VEHICLE_HAS_MUTED_SIRENS", "h,b->", car, false) -- a kept one may have stood muted at a road block or spike trap
+	I.on_wheels(car, px, py, pz, math.rad(ph))
+	S.policeCars[k] = car
+	I.sirenT[k], I.sirenOn[k], I.redrive[k], I.sirenHeard[k] = nil, nil, nil, nil
+	S.carState[k] = { started = false, fallback = false, checkT = 0.0, checkD = 0.0, arrived = false, born = S.clock, arrivedAt = 0.0 }
+	return car
+end
+-- The game took a car away before it left (seen once: just out of storage, a kilometre off): another
+-- one, with its officers in it. True while that goes on.
+function X.car_back(T: any, k: number, crew: { any }): boolean
+	local S = T.S
+	local car, st = S.policeCars[k], S.carState[k]
+	if st == nil or st.started or #crew == 0 then
+		return false
+	end
+	local gone = car ~= nil and not T.valid(car)
+	if X.loseCar == k and car ~= nil and not gone then -- the test: as if it were gone (the game deletes no cars)
+		X.loseCar, gone = 0, true
+		for _, b in crew do
+			T.N("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", b.handle, false, false)
+		end
+		T.return_vehicle(car)
+	end
+	if (car ~= nil and not gone) or T.vehicle_failed("police" .. k) then
+		return false
+	end
+	if car ~= nil then
+		if (X.carLost[k] or 0) >= 4 then
+			return false
+		end
+		X.carLost[k] = (X.carLost[k] or 0) + 1
+		S.policeCars[k] = nil
+		T.forget_slot("police" .. k)
+		T.dbg(string.format("police car %d vanished before it left: another one", k))
+	end
+	local new = X.police_car(T, k)
+	if new ~= nil then
+		for _, b in crew do
+			T.N("PED::SET_PED_INTO_VEHICLE", "h,h,i32->", b.handle, new, if b.idx % 2 == 1 then -1 else 0)
+		end
+	end
+	return true
+end
+X.waitAt = nil :: any -- where you stood when the match began
+-- A round or match is over: out of your police car (it goes back to the pool) and back to where you waited.
+function X.police_home(T: any)
+	local me, b, w = T.player_ped(), T.me_bot(), X.waitAt
+	X.myCar = nil
+	if me == nil or b == nil or b.team ~= "P" or b.handle == nil or w == nil then
+		return
+	end
+	if T.ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false) then
+		T.N("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", me, false, false)
+	end
+	T.set_ped_pos(me, w.x, w.y, w.z)
+	T.dbg("you are police: back to where you waited")
+end
+-- The call: into your car. True once you are placed.
+function X.police_go(b: any, car: string?, T: any)
+	T.place_player(b)
+	local me = T.player_ped()
+	if me == nil then
+		return
+	end
+	b.entered = true
+	if car ~= nil and T.valid(car) then
+		local x, y, z = T.coords(car)
+		if x ~= nil then
+			T.set_ped_pos(me, x, y, z + 1.0)
+		end
+		T.N("VEHICLE::SET_VEHICLE_DOORS_LOCKED", "h,i32->", car, 1)
+		T.N("PED::SET_PED_INTO_VEHICLE", "h,h,i32->", me, car, -1)
+		T.N("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", car, true)
+		local cx, cy, cz, deg = T.police_car_spot(T.car_of(b.idx))
+		X.myCar = { h = car, x = cx, y = cy, z = cz, hd = math.rad(deg), t = T.S.clock + 15.0, at = T.S.clock + 1.0, hits = 0 }
+	end
+	T.S.roundTag = "POLICE: drive to the motel"
+	pcall(vise.subtitle.show, "The call is in: drive to the motel", 4000)
+	T.dbg("you are police: placed" .. (if car ~= nil then " in your car" else " on foot"))
+end
+
+-- ---- The second bag -------------------------------------------------------------------------
+-- The game has one loot bag and puts everything in it. Once that is full, a second one of the same
+-- kind is made and pinned to the first: it moves exactly as the first does and never cuts into it.
+X.BAG = "prop_am_con_bag_player_duffle_01a"
+X.BAG2 = { off = { 0.0, 0.1, 0.3 }, rot = { 0.0, 0.0, 0.0 } } :: any -- place and turn (radians) in the first bag's own frame
+X.bag2 = { t = 0.0, worn = false, obj = nil :: string?, on = nil :: string?, asked = nil :: any, wait = 0.0, look = 0.0, fails = 0, old = {} :: { [string]: boolean } }
+function X.game_bag(T: any): string? -- the game's own bag on your back
+	local me = T.player_ped()
+	local x, y, z
+	if me ~= nil then
+		x, y, z = T.coords(me)
+	end
+	if x == nil or T.mm3(X.BAG) == nil then
+		return nil
+	end
+	local on = X.bag2.on -- known already: ours can be the nearer one
+	if on ~= nil and T.valid(on) and T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", on, me) then
+		return on
+	end
+	local h = T.find_object(x, y, z, 1.2, {}, T.mm3(X.BAG))
+	return if h ~= nil and T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", h, me) then h else nil
+end
+function X.bag2_pin(T: any)
+	local B, P = X.bag2, X.BAG2
+	T.N("ENTITY::ATTACH_ENTITY_TO_ENTITY", "h,h,i32,v3,v3,b,b,b,b,i32->", B.obj, B.on, -1, P.off[1], P.off[2], P.off[3], P.rot[1], P.rot[2], P.rot[3], false, false, false, false, 2)
+end
+function X.bag2_off(T: any)
+	local B = X.bag2
+	if B.obj ~= nil then
+		if T.valid(B.obj) then
+			T.N("ENTITY::DETACH_ENTITY", "h,b,b->", B.obj, false, false)
+			T.delete_object(B.obj)
+		end
+		T.dbg("second bag: off")
+	end
+	B.obj, B.on, B.worn = nil, nil, false
+end
+function X.bag2_tick(dt: number, T: any)
+	local B, S = X.bag2, T.S
+	local b = T.me_bot()
+	local more = S.active and b ~= nil and not b.dead and not b.escaped and T.bot_role(b) == "raider" and b.bags > 1
+	B.t = if more then B.t + dt else 0.0
+	local me = T.player_ped()
+	local want = B.t > 0.3 and me ~= nil and not T.ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false)
+	if B.asked ~= nil then -- one is on its way: it comes high over your head, away from any bag on the floor
+		B.asked.t += dt
+		local h = T.find_object(B.asked.x, B.asked.y, B.asked.z, 2.0, B.old, T.mm3(X.BAG))
+		if h ~= nil and not T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", h, me) then
+			B.asked, B.obj, B.on = nil, h, nil
+			T.N("ENTITY::SET_ENTITY_VISIBLE", "h,b->", h, false) -- until it sits right
+			T.N("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", h, false, false, false)
+		elseif B.asked.t > 6.0 then
+			B.asked = nil
+			B.fails += 1
+			B.wait = 2.0
+			T.dbg("second bag: the game did not make it")
+		end
+		return
+	end
+	if not want then
+		B.fails = 0
+		if B.obj ~= nil then
+			X.bag2_off(T)
+		end
+		return
+	end
+	B.wait -= dt
+	if B.obj ~= nil and not T.valid(B.obj) then
+		B.obj, B.on, B.worn = nil, nil, false
+	end
+	if B.obj == nil then
+		local x, y, z = T.coords(me)
+		if B.wait > 0.0 or B.fails >= 4 or x == nil or X.game_bag(T) == nil then
+			return
+		end
+		B.asked = { x = x, y = y, z = z + 4.0, t = 0.0 }
+		B.old = {}
+		local there = T.find_object(x, y, z + 4.0, 2.0, {}, T.mm3(X.BAG))
+		if there ~= nil then
+			B.old[there] = true
+		end
+		T.N("VISE::_CREATE_OBJECT", "u64,v3,b->i32", T.mm3(X.BAG), x, y, z + 4.0, false)
+		return
+	end
+	B.look -= dt
+	if B.look > 0.0 then
+		return
+	end
+	B.look = 0.25
+	local game = X.game_bag(T)
+	if game == nil then -- the game put its bag away for a moment: so is ours
+		if B.worn then
+			B.worn = false
+			T.N("ENTITY::SET_ENTITY_VISIBLE", "h,b->", B.obj, false)
+		end
+		return
+	end
+	if B.on ~= game or not T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", B.obj, game) then
+		B.on, B.worn = game, false
+		X.bag2_pin(T)
+	elseif not B.worn then
+		B.worn = true
+		T.N("ENTITY::SET_ENTITY_VISIBLE", "h,b->", B.obj, true)
+		T.dbg("second bag: on your back")
+	end
+end
+
 -- ---- Every pack counts ------------------------------------------------------------------------
 -- Now and then the game puts a pack in your inventory while the package on the floor never shows it
 -- (not in a hand, not looted, still there: 5 of 21 grabs on 2026-12-22). So the packs you own are
 -- compared with the packages booked, and one that was missed is booked and taken off the floor.
-X.count = { base = nil :: number?, more = 0.0, less = 0.0, t = 0.0, fixed = 0, said = false }
+X.count = { base = nil :: number?, more = 0.0, less = 0.0, t = 0.0, fixed = 0, said = false, taken = 0, own = 0, asked = nil :: any }
 function X.count_tick(dt: number, T: any)
 	local C, S, N = X.count, T.S, T.N
 	C.t += dt
@@ -536,6 +1205,7 @@ function X.count_tick(dt: number, T: any)
 		C.base = nil
 		return
 	end
+	local packs = {} :: { any } -- every stack of goods in the bags
 	local have, each, read = 0, {} :: { [string]: number }, 0 -- (asking for an item's total by its name always answers 0)
 	local function kids_of(guid: string, visit: (string, number, number, number) -> ()): boolean
 		local g, rec = buffer.create(32), buffer.create(128)
@@ -562,9 +1232,10 @@ function X.count_tick(dt: number, T: any)
 			end
 		end)
 		for _, bag in bags do
-			fine = kids_of(bag, function(_, item, n)
+			fine = kids_of(bag, function(guid, item, n)
 				local label = X.GOODS[item]
 				if label ~= nil then
+					table.insert(packs, { g = guid, n = n, label = label })
 					each[label] = (each[label] or 0) + n
 					have += n
 				end
@@ -575,6 +1246,23 @@ function X.count_tick(dt: number, T: any)
 		end
 	end
 	local booked = S.promptsMade + X.past
+	C.own = have
+	if C.asked ~= nil then -- the pack asked for last time: gone? (counted by its own stack)
+		local now = 0
+		for _, r in packs do
+			if r.g == C.asked.g then
+				now = r.n
+			end
+		end
+		if now < C.asked.n then
+			C.taken += C.asked.n - now
+			if C.each ~= nil then
+				C.each[C.asked.label] = math.max(0, (C.each[C.asked.label] or 0) - (C.asked.n - now))
+			end
+		end
+		C.asked = nil
+	end
+	have += C.taken
 	if C.base == nil then
 		C.base, C.each = have - booked, each
 		if not C.said then
@@ -588,6 +1276,22 @@ function X.count_tick(dt: number, T: any)
 	C.less = if off < 0 then C.less + step else 0.0
 	if off == 0 then
 		C.each = each
+		-- Booked: out of the game's bag, all but one (see X.bag_draw). Never a pack you had before the match.
+		local new = 0
+		for _, r in packs do
+			new += math.max(0, r.n - ((X.goods.known or {})[r.g] or 0))
+		end
+		if X.goods.known ~= nil and new > 1 and C.taken < booked and S.clock - S.cash.takeT > 3.0 then -- not while the grab is still playing
+			for _, r in packs do
+				if r.n > (X.goods.known[r.g] or 0) then
+					local g = buffer.create(32)
+					buffer.writestring(g, 0, r.g)
+					N("WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID", "h,buf,u32->i32", me, g, 0x8F86DE4F)
+					C.asked = r
+					break
+				end
+			end
+		end
 	elseif C.less > 4.0 then -- a grab called off half-way (it counts), or packs taken away between rounds
 		C.base, C.each, C.less = have - booked, each, 0.0
 	elseif C.more > 1.5 then
@@ -759,8 +1463,9 @@ function X.auto_tick(dt: number, T: any)
 		for _, f in if b ~= nil then T.Icons.fills(b) else {} do
 			table.insert(fills, "$" .. tostring(f))
 		end
-		dbg(string.format("AUTOLOOT try %d: %s -> %s (package %.1f m off, %.1f m high) | bags %d [%s] | past the limit %d | packages left %d, vanished %d", A.tries, c[2],
-			if past then "TAKEN PAST THE LIMIT" elseif took then "taken" else "nothing", A.dist, A.dz, if b ~= nil then b.bags else -1, table.concat(fills, " "), X.past, tracked, gone))
+		dbg(string.format("AUTOLOOT try %d: %s -> %s (package %.1f m off, %.1f m high) | bags %d [%s] | past the limit %d | packages left %d, vanished %d | counter %s, packs in the game's bag %d, taken out %d, second bag on your back %s", A.tries, c[2],
+			if past then "TAKEN PAST THE LIMIT" elseif took then "taken" else "nothing", A.dist, A.dz, if b ~= nil then b.bags else -1, table.concat(fills, " "), X.past, tracked, gone, X.bagText, X.count.own, X.count.taken, tostring(X.bag2.worn)))
+		dbg(string.format("AUTOLOOT SNAP bag%d", A.tries))
 		if (took or past) and A.found == nil then
 			A.found = A.ctl
 			dbg("AUTOLOOT: the pickup control is " .. c[2])
@@ -792,10 +1497,89 @@ function X.auto_tick(dt: number, T: any)
 		A.phase, A.t = "count", 0.0
 		return
 	end
-	if A.phase == "count" and A.t > 5.0 then
+	if A.phase == "count" and A.t <= X.PHOTO.time then
+		X.photo_tick(A, T, me)
+		return
+	end
+	if A.phase == "count" then
 		dbg(string.format("AUTOLOOT: the mod counted %d package(s) and %d past the limit (%d of them only through the inventory); compare with the goods look above", S.promptsMade, X.past, X.count.fixed))
 		T.stop_match(true) -- bag off, goods removed
 		A.phase, A.t = "after", 0.0
+	end
+end
+
+-- The bag photos of the looting test: you stand on the street, seen from the back, the side and a corner.
+X.PHOTO = { time = 30.0, tries = { X.BAG2 } :: { any }, views = { { "back", 0.0 }, { "side", math.pi / 2 }, { "corner", -0.8 }, { "walk", 0.0 }, { "walk", 0.0 }, { "walk", 0.0 } } :: { { any } }, each = 1.2 }
+function X.photo_tick(A: any, T: any, me: string)
+	local P, N, S = X.PHOTO, T.N, T.S
+	local OFF = "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS"
+	if A.street == nil then
+		A.street, A.n, A.next = true, 0, 4.0
+		S.guardsDead = true -- the way out is open
+		local spot = T.marks.raider[1]
+		if spot ~= nil then
+			T.set_ped_pos(me, spot.x, spot.y, spot.z)
+		end
+		P.list = {}
+		for i, try in P.tries do
+			for v = 1, try.views or #P.views do
+				table.insert(P.list, { i, P.views[v] })
+			end
+		end
+		P.time = 4.5 + #P.list * P.each
+		return
+	end
+	if A.t < 3.0 then
+		return
+	end
+	if A.told == nil then
+		A.told = true
+		local g = X.game_bag(T)
+		if g ~= nil then -- where the first bag sits and how it lies, seen from you
+			local _, ox, oy, oz = N(OFF, "h,v3->v3", g, 0.0, 0.0, 0.0)
+			local _, px, py, pz = N(OFF, "h,v3->v3", me, 0.0, 0.0, 0.0)
+			local text = ""
+			for i = 0, 3 do
+				local x, y, z = ox - px, oy - py, oz - pz
+				if i > 0 then
+					local _, ax, ay, az = N(OFF, "h,v3->v3", g, if i == 1 then 1.0 else 0.0, if i == 2 then 1.0 else 0.0, if i == 3 then 1.0 else 0.0)
+					x, y, z = ax - ox, ay - oy, az - oz
+				end
+				local d = {}
+				for k = 1, 3 do
+					local _, ax, ay, az = N(OFF, "h,v3->v3", me, if k == 1 then 1.0 else 0.0, if k == 2 then 1.0 else 0.0, if k == 3 then 1.0 else 0.0)
+					table.insert(d, string.format("%.3f", x * (ax - px) + y * (ay - py) + z * (az - pz)))
+				end
+				text ..= (if i == 0 then "at " else " axis" .. i .. " ") .. table.concat(d, ",")
+			end
+			T.dbg("AUTOLOOT: first bag (right, ahead, up) " .. text)
+		end
+	end
+	local shot = P.list[A.n + 1]
+	if shot == nil then
+		return
+	end
+	local ok, _, _, yaw = N("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+	if shot[2][1] == "walk" then
+		if not A.walks then -- away from the camera, along the street
+			A.walks = true
+			local _, gx, gy, gz = N(OFF, "h,v3->v3", me, 0.0, 15.0, -1.0)
+			N("TASK::TASK_GO_TO_COORD_ANY_MEANS", "h,v3,f32,h,b,u32,f32->", me, gx, gy, gz, 2.0, string.rep("\0", 16), false, 0, -1.0)
+		end
+	elseif ok and type(yaw) == "number" then
+		N("ENTITY::SET_ENTITY_HEADING", "h,f32->", me, (yaw + shot[2][2]) % (2.0 * math.pi))
+	end
+	if A.try ~= shot[1] then
+		A.try = shot[1]
+		X.BAG2 = P.tries[A.try]
+		if X.bag2.obj ~= nil and X.bag2.on ~= nil then
+			X.bag2_pin(T)
+		end
+	end
+	if A.t >= A.next then
+		A.n += 1
+		A.next += P.each
+		T.dbg(string.format("AUTOLOOT SNAP %s%d", shot[2][1], A.n))
 	end
 end
 
@@ -982,6 +1766,7 @@ function X.init(T: any)
 
 	function X.wall_tick()
 		asks = 0
+		X.cam = nil
 		local ok, err = pcall(X.wall_build) -- a fault in the wall must never stop the whole mode
 		if not ok then
 			X.wall = {}
@@ -1077,6 +1862,7 @@ function X.init(T: any)
 
 	-- Fills each piece with upright strips (the overlay only has straight boxes), brighter at the foot.
 	function X.wall_draw()
+		X.down.draw()
 		if #X.wall == 0 then
 			return
 		end
@@ -1113,6 +1899,414 @@ function X.init(T: any)
 				end
 			end
 		end
+	end
+
+	-- size: a line dot stays small (4.5); a bigger one also gets a white rim.
+	function X.bake(letter: string, r: number, g: number, b: number, size: number?): string
+		local W = 32
+		local buf = buffer.create(W * W * 4)
+		local glyph = Icons.FONT[letter]
+		local dot = letter == "." -- a line dot: a small disc (the blip scale does not shrink icons)
+		for y = 0, W - 1 do
+			for x = 0, W - 1 do
+				local dx, dy = x - 15.5, y - 15.5
+				local d2 = dx * dx + dy * dy
+				if dot then
+					local rad = size or 4.5
+					if d2 <= rad * rad then
+						local o = (y * W + x) * 4
+						local rim = size ~= nil and d2 > (rad - 1.8) * (rad - 1.8)
+						buffer.writeu8(buf, o, if rim then 255 else r)
+						buffer.writeu8(buf, o + 1, if rim then 255 else g)
+						buffer.writeu8(buf, o + 2, if rim then 255 else b)
+						buffer.writeu8(buf, o + 3, 255)
+					end
+				elseif d2 <= 240.25 then -- 15.5^2
+					local o = (y * W + x) * 4
+					local cr, cg, cb = r, g, b
+					if d2 > 182.25 then -- 13.5^2: white rim
+						cr, cg, cb = 255, 255, 255
+					end
+					local gx, gy = (x - 9) // 3, (y - 6) // 3
+					if x >= 9 and y >= 6 and gx < 5 and gy < 7 and string.sub(glyph[gy + 1], gx + 1, gx + 1) == "1" then
+						cr, cg, cb = 255, 255, 255
+					end
+					buffer.writeu8(buf, o, cr)
+					buffer.writeu8(buf, o + 1, cg)
+					buffer.writeu8(buf, o + 2, cb)
+					buffer.writeu8(buf, o + 3, 255)
+				end
+			end
+		end
+		return buffer.tostring(buf)
+	end
+
+	-- A disc with a dark down arrow, drawn like the one the game puts on its own markers.
+	function X.arrow_disc(r: number, g: number, b: number): string
+		local buf = buffer.create(32 * 32 * 4)
+		for y = 0, 31 do
+			for x = 0, 31 do
+				local side = math.abs(x - 15.5)
+				if math.sqrt(side * side + (y - 15.5) * (y - 15.5)) < 15 then
+					local o = (y * 32 + x) * 4
+					local line = side < 8.5 and math.abs(y - (20 - side * 0.9)) < 2.6
+					buffer.writeu8(buf, o, if line then 0 else r)
+					buffer.writeu8(buf, o + 1, if line then 0 else g)
+					buffer.writeu8(buf, o + 2, if line then 0 else b)
+					buffer.writeu8(buf, o + 3, 255)
+				end
+			end
+		end
+		return buffer.tostring(buf)
+	end
+
+	-- Testing only: you also see every enemy through walls (guards and raiders red, police blue).
+	-- Set to false for a real match: then only your team is marked, and police are dots on the map.
+	X.TEST_VIEW = true
+	X.OVERHEAD = { mate = true, down = true, foe = true, cop = true } :: { [string]: boolean } -- markers over a head
+
+	function X.icons_tick() -- bakes the next missing icon (one per tick)
+		if not Icons.tried.police then
+			-- The game's own round map dot (BLIP_STYLE_OBJECTIVE_CHASE: map and compass only), in police blue.
+			-- Its BLIP_STYLE_COP can be made and moved, but is never drawn for us.
+			Icons.tried.police = true
+			local okp, st, err = pcall(Icons.ui.map.style, "thraxa_style_police", { parent = 0x5E48AAF2, sprite_color = 0x2D7BFF, frame_color = 0x2D7BFF })
+			if okp and st ~= nil then
+				Icons.style.police = st
+			else
+				dbg(string.format("map icon police: style refused (%s)", tostring(err or st)))
+			end
+			return
+		end
+		for kind, def in Icons.KINDS do
+			if not Icons.tried[kind] then
+				Icons.tried[kind] = true
+				local pic: any = { rgba = if X.OVERHEAD[kind] then X.arrow_disc(255, 255, 255) else X.bake(def[1], def[2], def[3], def[4], def[5]), width = 32, height = 32 }
+				local look: any = {}
+				if kind == "loot" then -- shows in the world and through walls, with its own picture
+					pic.shape, pic.fit = "circle", "cover"
+					look.parent, look.frame_color, look.sprite_color = 0x3EE98B8E, def[2] * 65536 + def[3] * 256 + def[4], 0xFFFFFF -- BLIP_STYLE_LOOT_OBJECTIVE
+				end
+				if X.OVERHEAD[kind] then -- the game's own marker that also shows in the world, in the team's colour with a down arrow
+					pic.shape, pic.fit, pic.ground = "circle", "cover", 0xFFFFFF
+					look.parent, look.frame_color = 0x3EE98B8E, def[2] * 65536 + def[3] * 256 + def[4] -- BLIP_STYLE_LOOT_OBJECTIVE
+					look.sprite_color = look.frame_color -- a white picture, coloured by the game: its own up/down arrow for other floors is green too
+				end
+				if def[5] ~= nil then -- a dot: a round icon in one colour, without the game's teal frame
+					pic.shape, pic.fit, pic.ground, pic.rim, pic.rim_color = "circle", "cover", def[2] * 65536 + def[3] * 256 + def[4], 3, 0xFFFFFF
+					look.frame_color = pic.ground
+				end
+				local okb, sp, err = pcall(Icons.ui.map.sprite, "thraxa_icon_" .. kind, pic)
+				if okb and sp ~= nil then
+					look.sprite = sp
+					local oks, st, err2 = pcall(Icons.ui.map.style, "thraxa_style_" .. kind, look)
+					if oks and st ~= nil then
+						Icons.style[kind] = st
+					else
+						dbg(string.format("map icon %s: style refused (%s)", kind, tostring(err2 or st)))
+					end
+				else
+					dbg(string.format("map icon %s: sprite refused (%s)", kind, tostring(err or sp)))
+				end
+				return
+			end
+		end
+	end
+
+	-- Who sees whom on the map: your own team always, and guards and raiders also see the police.
+	-- Guards and raiders never see each other, and the police see neither.
+	function X.on_map(viewer: string, role: string): boolean
+		return viewer == role or role == "police"
+	end
+
+	-- The role of the player this round (the map and the head arrows are theirs).
+	function X.my_role(): string
+		for _, b in S.bots do
+			if b.isPlayer then
+				return bot_role(b)
+			end
+		end
+		return ""
+	end
+
+	X.tt = {} :: { [string]: any } -- the self-tests' own notes
+	-- ---- Markers that follow someone: one per bot or car, made once and then moved ----
+	-- The game draws them. Your team's is also in the world, over the head and through walls.
+	X.HEAD = 1.15 -- how far over the middle of the body it sits
+	X.markers = {} :: { [string]: { id: number, kind: string, seen: boolean } }
+	X.made = 0 -- markers made so far (self-test: must not grow while nobody spawns)
+
+	function X.marks_begin()
+		for _, m in X.markers do
+			m.seen = false
+		end
+	end
+
+	function X.mark(h: string, x: number, y: number, z: number, kind: string, scale: number?): number?
+		local m = X.markers[h]
+		if m ~= nil and m.kind == kind then
+			local ok, there = N("MAP::SET_BLIP_COORDS", "i32,v3->b", m.id, x, y, z)
+			if ok and there == true then
+				m.seen = true
+				return m.id
+			end
+		end
+		if m ~= nil then
+			T.remove_blip(m.id)
+			X.markers[h] = nil
+		end
+		if Icons.style[kind] == nil then
+			return nil -- the icon is not ready yet: next time
+		end
+		local id = T.add_blip_at(x, y, z, 0x41DD2EAF, scale, kind)
+		if id ~= nil then
+			X.made += 1
+			X.markers[h] = { id = id, kind = kind, seen = true }
+		end
+		return id
+	end
+
+	function X.marks_end()
+		for h, m in X.markers do
+			if not m.seen then
+				T.remove_blip(m.id)
+				X.markers[h] = nil
+			end
+		end
+	end
+
+	function X.heads_tick() -- every frame, so the marker stays on a running teammate
+		if X.tt.dots ~= nil and S.clock > X.tt.dotsEnd then
+			for _, id in X.tt.dots do
+				T.remove_blip(id)
+			end
+			X.tt.dots = nil
+		end
+		for h, m in X.markers do
+			if X.OVERHEAD[m.kind] and valid(h) then
+				local x, y, z = coords(h)
+				if x ~= nil then
+					N("MAP::SET_BLIP_COORDS", "i32,v3->b", m.id, x, y, z + X.HEAD)
+				end
+			end
+		end
+	end
+
+	-- ---- Doors: the game itself keeps some doors of the building locked, barred or jammed (no key, and a
+	-- sticky bomb does not hold on them). In a match they are opened up, afterwards the game has them back.
+	-- By their fixed numbers only: OBJECT::_GET_DOOR_FROM_ENTITY adds whatever you ask about to the game's
+	-- short door list, and once that is full the next call crashes the game. Never call it here. ----
+	local DOOR_SHUT = 0x200401 -- locked (bit 0), barred (bit 10), jammed (bit 21)
+	X.DOORS = {
+		{ d = "0xC6893B602C25F7B5", x = -6838.8, y = 4000.7, z = 11.6 }, -- vise-validate: model-hash door (the gate under the stairs)
+		{ d = "0x3EDE5E008EDE8A38", x = -6844.5, y = 3991.1, z = 7.1 }, -- vise-validate: model-hash door
+		{ d = "0xA76801E7FA8A1923", x = -6839.6, y = 3992.3, z = 7.1 }, -- vise-validate: model-hash door
+		{ d = "0x9E81EBF8275F30B8", x = -6838.8, y = 3993.4, z = 7.1 }, -- vise-validate: model-hash door
+		{ d = "0x925B7716564720E0", x = -6861.3, y = 3975.6, z = 16.1 }, -- vise-validate: model-hash door (barred)
+		{ d = "0xAC7691EA189221AC", x = -6870.8, y = 3966.2, z = 7.1 }, -- vise-validate: model-hash door (jammed)
+		{ d = "0xA600296604AA5ADE", x = -6856.1, y = 3970.8, z = 7.1 }, -- vise-validate: model-hash door (jammed)
+	}
+	X.doors = { last = 0.0, open = {} :: { [string]: boolean } }
+
+	function X.door_shut(d: string): boolean -- false too for a door the game has not loaded
+		return ask("OBJECT::_IS_LOCKED_DOOR", "u64->b", d) == true or ask("OBJECT::_IS_BARRED_DOOR", "u64->b", d) == true or ask("OBJECT::_IS_STUCK_DOOR", "u64->b", d) == true
+	end
+
+	function X.doors_tick()
+		if not S.active or S.state ~= "active" or S.clock - X.doors.last < 1.0 then
+			return
+		end
+		X.doors.last = S.clock
+		for _, q in X.DOORS do
+			if X.door_shut(q.d) and T.in_building(q.x, q.y, q.z, 5.0) then
+				-- door, by a script, which bits, their new values, bits to leave alone
+				N("OBJECT::_REQUEST_SET_DOOR_FLAGS", "u64,b,i32,i32,i32->", q.d, true, DOOR_SHUT, 0, 0)
+				if not X.doors.open[q.d] then
+					X.doors.open[q.d] = true
+					dbg(string.format("door %s at %.1f,%.1f,%.1f opened up (still shut: %s)", q.d, q.x, q.y, q.z, tostring(X.door_shut(q.d))))
+				end
+			end
+		end
+	end
+
+	function X.doors_restore()
+		for d in X.doors.open do
+			N("OBJECT::_CLEAR_DOOR_FLAGS_REQUEST", "u64,b->", d, true)
+			X.doors.open[d] = nil
+		end
+	end
+
+	-- Self-test: the locked gate under the stairs. You walk through it; afterwards it locks again. True when finished.
+	function X.door_check(st: any): boolean
+		local tt = X.tt
+		local gx, gy, gz = -6838.8, 3999.75, 12.65
+		if tt.doorStep == nil then
+			if not T.in_building(gx, gy, gz, 5.0) then
+				st_log(nil, "doors: the gate of the test is not in your building")
+				return true
+			end
+			X.doors_restore()
+			tt.doorStep, st.t = 1, 0.0
+			st_teleport(gx, gy, gz)
+		elseif tt.doorStep == 1 and st.t > 3.0 then
+			local n = 0
+			for d in X.doors.open do
+				n += 1
+			end
+			for _, q in X.DOORS do -- every one on the list, not only those opened up
+				st_log(not X.door_shut(q.d), string.format("doors: %s is open for you (opened up: %s, in the building: %s)", q.d, tostring(X.doors.open[q.d] == true), tostring(T.in_building(q.x, q.y, q.z, 5.0))))
+			end
+			tt.door = X.DOORS[1].d
+			st_log(X.doors.open[tt.door] == true, string.format("doors: %d shut door(s) opened up, the gate too", n))
+			if not X.doors.open[tt.door] then
+				tt.doorStep = nil
+				return true
+			end
+			tt.doorStep, tt.doorMoved, st.t = 2, false, 0.0
+			N("TASK::TASK_GO_TO_COORD_ANY_MEANS", "h,v3,f32,h,b,u32,f32->", player_ped(), gx + 1.9, gy + 2.6, gz - 1.0, 1.0, string.rep("\0", 16), false, 0, -1.0)
+		elseif tt.doorStep == 2 then
+			local ok, shut = N("OBJECT::IS_DOOR_CLOSED", "u64->b", tt.door)
+			if ok and shut == false then
+				tt.doorMoved = true
+			end
+			if st.t > 8.0 or (tt.doorMoved and st.t > 3.0) then
+				local x, y = coords(player_ped() or "")
+				st_log(tt.doorMoved, string.format("doors: the gate swung open when you walked into it (%.1f m from where you stood)", if x ~= nil then dist2d(x, y, gx, gy) else -1))
+				dbg("SELFTEST SNAP door")
+				tt.doorStep, st.t = 3, 0.0
+			end
+		elseif tt.doorStep == 3 and st.t > 1.5 then
+			X.doors_restore()
+			st_log(X.door_shut(tt.door), "doors: locked again once it is given back to the game")
+			N("TASK::CLEAR_PED_TASKS", "h,b,b->", player_ped(), true, false)
+			tt.doorStep = nil
+			return true
+		end
+		return false
+	end
+
+	-- Self-test: a teammate 4 m ahead of you, where the camera looks (for the arrow check and its photo).
+	function X.sight_setup()
+		local x, y, z = coords(player_ped())
+		local ok, _, _, yaw = N("CAMERA::GET_GAMEPLAY_CAM_ROT", "i32->v3", 2)
+		local mate = st_bot_of(X.my_role())
+		X.tt.dots, X.tt.dotsEnd = {}, S.clock + 8.0
+		for k = 1, 2 do -- two police dots beside you for the photo
+			local id = if x ~= nil then T.add_blip_at(x + 14.0 * (k * 2 - 3), y + 14.0, z, 0x333FC632, 0.6, "police") else nil
+			if id ~= nil then
+				table.insert(X.tt.dots, id)
+			end
+		end
+		if x ~= nil and ok and mate ~= nil and mate.handle ~= nil then
+			set_ped_pos(mate.handle, x - math.sin(yaw) * 4.0 + math.cos(yaw) * 1.5, y + math.cos(yaw) * 4.0 + math.sin(yaw) * 1.5, z)
+		end
+	end
+
+	-- Self-test: who is on the map and who has an arrow. late: the police are on the scene.
+	function X.sight_check(late: boolean)
+		local rule = X.on_map("raider", "police") and X.on_map("guard", "police") and not X.on_map("raider", "guard") and not X.on_map("guard", "raider")
+			and not X.on_map("police", "raider") and not X.on_map("police", "guard")
+		local mine = X.my_role()
+		local seen: { [string]: number }, live: { [string]: number } = { guard = 0, raider = 0, police = 0 }, { guard = 0, raider = 0, police = 0 }
+		for _, b in S.bots do
+			if not b.isPlayer and not b.dead and not b.escaped and b.handle ~= nil and valid(b.handle) then
+				local r = bot_role(b)
+				live[r] += 1
+				seen[r] += if b.blip ~= nil then 1 else 0
+			end
+		end
+		local enemy = if mine == "raider" then "guard" else "raider"
+		local want = if X.TEST_VIEW then live[enemy] else 0
+		st_log(rule and live[enemy] > 0 and seen[enemy] == want, string.format("map: you (%s) see %d of %d %ss (want %d, test view %s)", mine, seen[enemy], live[enemy], enemy, want, tostring(X.TEST_VIEW)))
+		if late then
+			st_log(live.police == 0 or seen.police > 0, string.format("map: %d of %d officers have a blue dot (see the photo \"police\")", seen.police, live.police))
+			return
+		end
+		st_log(Icons.style.mate ~= nil, "map: the team marker is ready")
+		st_log(live[mine] > 0 and seen[mine] == live[mine], string.format("map: %d of %d teammates shown", seen[mine], live[mine]))
+		-- each marker against the head it belongs to, and: are they moved, not made again?
+		local n: number, worst: number = 0, 0.0
+		X.heads_tick()
+		for h, m in X.markers do
+			if m.kind == "mate" and valid(h) then
+				local x, y, z = coords(h)
+				local ok, bx, by, bz = N("MAP::GET_BLIP_COORDS", "i32->v3", m.id)
+				if x ~= nil and ok and type(bx) == "number" then
+					n += 1
+					worst = math.max(worst, dist2d(x, y, bx, by) + math.abs(bz - z - X.HEAD))
+				end
+			end
+		end
+		st_log(if n == 0 then nil else worst < 0.3, string.format("team markers: %d checked, at most %.2f m off the head", n, worst))
+		X.tt.made0, X.tt.madeAt, X.tt.madeN = X.made, S.clock, live[mine]
+	end
+
+	-- Self-test: officers walk into the locked building and are not put out of it. True when finished.
+	function X.police_in_check(st: any): boolean
+		local first, went = nil, 0
+		for _, b in S.bots do
+			if bot_role(b) == "police" then
+				went += if b.wentIn then 1 else 0
+				if first == nil and not b.dead and b.handle ~= nil and valid(b.handle) then
+					first = b
+				end
+			end
+		end
+		if st.step == 76 then
+			if st.t - (X.tt.polT or -9.0) >= 5.0 or st.t < (X.tt.polT or 0.0) then
+				X.tt.polT = st.t
+				for _, b in S.bots do
+					local h = b.handle
+					if bot_role(b) == "police" and not b.dead and h ~= nil and valid(h) then
+						local x, y, z = coords(h)
+						local cx, cy = T.raid_target()
+						local tx, ty = coords(b.target or "")
+						if x ~= nil then
+							dbg(string.format("police officer %d: at %.0f,%.0f,%.1f, out %s, in outline %s, %.0f m to go, target %s, sees %s, in car %s", b.idx, x, y, z, tostring(b.entered), tostring(in_outline(x, y)),
+								dist2d(x, y, cx, cy), if tx ~= nil then string.format("%.0f m", dist2d(x, y, tx, ty)) else "none",
+								tostring(b.target ~= nil and ask("ENTITY::HAS_ENTITY_CLEAR_LOS_TO_ENTITY", "h,h,i32->b", h, b.target, 17)), tostring(ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", h, false))))
+						end
+					end
+				end
+			end
+			if went == 0 and first ~= nil and st.t < 75.0 and S.state == "active" then
+				return false
+			end
+			st_log(if went == 0 and first == nil then nil else went > 0, string.format("police: %d officers went into the building on their own (%.0f s)", went, st.t))
+			X.sight_check(true)
+			dbg("SELFTEST SNAP police")
+			if first == nil then
+				return true
+			end
+			local sx, sy, sz = 0.0, 0.0, 0.0
+			for _, b in S.bots do
+				if bot_role(b) == "guard" then
+					sx, sy, sz = b.spawn.x, b.spawn.y, b.spawn.z
+					break
+				end
+			end
+			st.bot = first.handle
+			X.tt.inAt = { x = sx, y = sy }
+			set_ped_pos(first.handle, sx, sy, sz)
+			st.step, st.t = 77, 0.0
+			return false
+		end
+		if st.t < 2.0 then
+			return false
+		end
+		local x, y = coords(st.bot or "")
+		local at = X.tt.inAt
+		if X.tt.doorStep == nil then
+			st_log(if x == nil then nil else dist2d(x, y, at.x, at.y) < 15.0 and in_outline(x, y), string.format("police: an officer in the building stays in it (guards dead: %s, %.1f m from where they stood)", tostring(S.guardsDead), if x ~= nil then dist2d(x, y, at.x, at.y) else -1))
+			if X.tt.made0 ~= nil then
+				st_log(X.made - X.tt.made0 < 40, string.format("markers: %d made in the last %.0f s (they are moved, not made again)", X.made - X.tt.made0, S.clock - X.tt.madeAt))
+			end
+		end
+		if not X.door_check(st) then
+			return false
+		end
+		st.bot = nil
+		return true
 	end
 
 	-- Road blocks (two police SUVs nose to nose across the road) and spike traps (a strip across the road
@@ -1286,7 +2480,7 @@ function X.init(T: any)
 
 	-- What to do for each kind of mark (shown when 0 switches to it).
 	X.MARK_HELP = {
-		building = "Marking the building: hold Y and shoot a corner, aim + 9, or put a waypoint on the map (each = the next corner). - takes back the last",
+		building = "Marking the building: hold Y and shoot a corner, aim + 9, or put a waypoint on the map (each = the next corner). / takes back the last",
 		prepzone = "Marking the PREP ZONE (where guards may go during the 30 s prep): corners one after another, as for the building (aim + 9, hold Y and shoot, or a map waypoint)",
 		floor1 = "Marking CLOSED FLOOR ZONE 1: stand on that floor and mark corners (aim + 9, or hold Y and shoot). Nobody may enter it on this floor; other floors stay open",
 		floor2 = "Marking CLOSED FLOOR ZONE 2: stand on that floor and mark corners (aim + 9, or hold Y and shoot)",
@@ -1364,7 +2558,6 @@ function X.init(T: any)
 
 	-- The "blocks" test: prep zone, pink wall, road block, spike trap. The camera can't be turned, so you
 	-- are put where it already looks at the thing.
-	X.tt = {} :: { [string]: any }
 	function X.box(x: number, y: number, z: number, r: number): { Spot }
 		return { { x = x - r, y = y - r, z = z }, { x = x + r, y = y - r, z = z }, { x = x + r, y = y + r, z = z }, { x = x - r, y = y + r, z = z } }
 	end
