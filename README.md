@@ -8,17 +8,23 @@ A 5v5v5 competitive heist mode for GTA VI, built on the VISE Luau runtime (Vodka
 
 ## Features (prototype)
 - 6-round matches with role swaps and a running money total per team
-- 100k pot per round in drug packages (weed and pills, $5k each) on one of the marked loot spots, picked at random each round; the base's own game loot is removed
-- Packages ($5k each, shown by the mod's own bag row over the game's) are taken through the game's own interaction prompt, and the game puts its shoulder bag on you until the next round. A bag holds $20k; each raider carries up to 2 bags, and the team may start 5 bags per round. A dead raider drops their bags for teammates to pick up
+- 100k pot per round in drug packages (weed and pills) on one of the marked loot spots, picked at random each round; the base's own game loot is removed
+- 12 packages fill a bag to exactly $20k (about $1,667 each, shown by the mod's own bag row over the game's). They are taken with the game's own prompt. When the first bag is full the character pulls out the game's second bag and carries it in the left hand: up to 2 bags and $40k per raider, 5 bags per round for the team. A dead raider drops their bags for teammates to pick up
 - Every guard and raider spawns on their own marked spot (5 per team)
 - 30-second prep each round: guards fortify inside the building, or anywhere in the marked prep zone if there is one; raiders wait outside. After it guards are locked in the building
 - A see-through pink wall shows the zone line in force: the prep zone (or building) during the prep, then the building line when you are close to it. It is an overlay, so it also shows through things in front of it
 - Marked road blocks (two police SUVs nose to nose, headlights on; their roof lights do not flash in this game version) and spike traps (strips across the road with a police car beside them; they burst the tyres of your car and the raiders' vans), there from the start of the round
 - Up to 3 closed floor zones: areas nobody may enter, each on one floor only; the floors above and below stay open
-- Police dispatch 1 minute after the first real hit: 3 marked police Buffalo sedans with sirens, from the marked police spot
-- Zones: guards stay inside the building; each raider is locked in from the moment they enter, until all guards are dead; police locked in the 1 km zone once they enter. Anyone who crosses the building line is put back where they stood 1 second earlier
+- Police are called 1 minute after the first real hit or the first package taken (loot alarm): 3 marked police Buffalo sedans with sirens, from the marked police spot
+- Zones: guards stay inside the building; each raider is locked in from the moment they enter, until all guards are dead; police locked in the 1 km zone once they enter. Anyone who crosses a line sees "Get back!" for 2 seconds, then is put back where they stood
 - Bots are armed (guards and raiders: SMG + pistol, police: carbine + pistol) and fight each other and you. The game drops the damage one bot does to another, so the mod aims them and rolls each shot itself. Raiders hunt the last guards on every floor
-- Knock-downs: a bot that loses about two thirds of their health goes down (the yellow hit marker) instead of dying. Hold F next to a teammate for 5 seconds to get them back up; they have a yellow marker while down. After 45 seconds, or at once when nobody of their team is left standing, they die. More hits, or one in the head, still kill
+- Knock-downs, for bots and for you: whoever loses most of their health goes down (the yellow hit marker) instead of dying. Hold F next to a teammate for 5 seconds to get them back up; a free teammate bot does the same for you. After 45 seconds, or at once when nobody of the team is left standing, they are out. One very big hit, or one in the head, can still kill
+- Arrest: as police, hold F for 3 seconds on a downed guard or raider. They are out for the round and the police get $5,000
+- After you die the camera follows a living teammate
+- Prep: raiders pick which marked spot to start from, guards put down up to three barricades
+- Build mode: set up a match anywhere on the map, step by step, and keep several setups
+- Report after every round (money, kills, bags, best player, who won and why) and records per setup
+- Match settings in the VISE menu: round time, police delay, rounds, pot, practice without enemies or with bots that don't shoot, time of day, weather, guns per side, and switches for most features
 - Special gear for bots: 2 guards get a demo pack (molotov, grenade, C4) and 1 officer a flashbang
 - The roof is closed to everyone until all guards are dead, then only raiders may go up
 - 3 raider getaway vans (Sojourn, room for the whole team), one at each marked car spot, every round, standing level on their wheels; the vans and the helicopter can't be damaged until a raider sits in them (the heli, getaway and police cars are made once and reused every round)
@@ -31,7 +37,7 @@ Full rules: [DESIGN.md](DESIGN.md)
 
 ## Install
 1. Install VISE into your Vodka release folder.
-2. Copy `scripts/project_thraxa.luau` into `release\scripts\`, and all files in `scripts/lib/` (`thraxa_objects.luau`, `thraxa_zones.luau`, `thraxa_gear.luau`, `thraxa_down.luau`, `thraxa_lab.luau`) into `release\scripts\lib\`.
+2. Copy `scripts/project_thraxa.luau` into `release\scripts\`, and all files in `scripts/lib/` into `release\scripts\lib\`.
 3. Start the game. VISE hot-reloads scripts.
 
 To remove it, delete those files. Nothing in the game files is modified.
@@ -40,13 +46,16 @@ To remove it, delete those files. Nothing in the game files is modified.
 | Key | Action |
 |---|---|
 | F (hold 5 s) | Next to a knocked-down teammate: get them back up. Triangle / Y on a controller |
-| T | Before a match: choose your side (raider, guard or police). Kept for next time |
+| F (hold 3 s) | As police, next to a knocked-down guard or raider: arrest them |
+| T | Before a match: choose your side (raider, guard or police). In prep as a raider: start from another spot. After you die: watch the next teammate |
+| Insert | VISE menu, with the match settings |
 | 7 | Start / restart a match |
 | 0 | Tap: end the current round. Hold 2 s: end the match |
 | Delete | Show / hide the text on screen |
 | ' | Pink wall on/off (the zones still work) |
 | 9 | Mark a spot (spawns, loot, up to 3 car spots). Building and prep zone: aim at a corner first. Road block and spike trap (up to 2 each): stand in the middle of the road, face along it |
-| 8 | Next kind of mark |
+| 9 in prep, as a guard | Put down a barricade |
+| 8 | Tap: next kind of mark. Hold: build mode (0 next step, 7 back, 9 mark, / undo, 8 close) |
 | / | Tap: take back the last mark. Hold 2 s: clear all marks of this kind |
 | 6 | Remove the vehicle you sit in, or the goods next to you, every round |
 | Y (hold) + shoot | Building or prep zone: the spot you shoot is the next corner (one per trigger pull) |
@@ -57,8 +66,8 @@ Mods that also use F or Triangle on bodies (for example The Contractor's "Take D
 
 ## Not in yet
 - Multiplayer
-- You cannot be knocked down yourself, and bots do not revive anyone
-- Choosing your own guns, suppressors, safes, jewelry and marked bills
+- Suppressors, safes, jewelry and marked bills
+- Guns you do not own: the gun choice only puts guns in your hand that you already carry
 
 **Closed floor zones** (`floor1` to `floor3`): stand on the floor you want to close and mark at least 3 corners; the zone covers only the floor you stood on.
 
@@ -68,7 +77,7 @@ Mods that also use F or Triangle on bodies (for example The Contractor's "Take D
 Help is welcome, especially:
 - Luau/VISE scripters who know **verified** native signatures (guessed ones can crash the game)
 - Multiplayer devs familiar with SixM
-- Loadouts and perks (choosing your guns, suppressors, safes to blow open with C4)
+- Loadouts and perks (suppressors, safes to blow open with C4)
 - Playtesters
 
 Open an issue or a pull request.
@@ -80,8 +89,9 @@ The current values were tuned with bots only. Each of these needs testing with r
 - **Spawns:** does any team get a positional advantage at round start?
 - **Zone lockdowns:** are the base lock for raiders and the 1 km lock for police too strict or too loose?
 - **Knock-downs:** are 5 seconds to revive and 45 seconds to live right?
+- **Arrests:** is $5,000 for the police right?
 - **Round time:** is 10 minutes the right length?
-- **Cash pots:** is the 100k pot, in $5k packages with $20k bags (up to 2 per raider, 5 per round), rewarding? Is the police's 25% confiscation balanced?
+- **Cash pots:** is the 100k pot, with $20k bags of 12 packages (up to 2 per raider, 5 per round), rewarding? Is the police's 25% confiscation balanced?
 - **Escape zones:** are the roof heli and the 1 km street escape too easy or too hard?
 
 ## Author

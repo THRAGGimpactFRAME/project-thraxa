@@ -411,6 +411,111 @@ function L.event(what: string, T: any): string?
 			vise.storage.set("spawn_marks", T.marks)
 			T.dbg(string.format("mark put back: %s #%d", tostring(kind), #list))
 		end
+	elseif what == "me" or what == "die" or string.sub(what, 1, 5) == "hurt " or string.sub(what, 1, 3) == "hp " then -- your own health: read it, end it, take some off
+		local me = T.player_ped()
+		if me ~= nil then
+			local n = tonumber(string.sub(what, 6))
+			if what == "die" then
+				T.N("ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->", me, 0, string.rep("\0", 16), false, false)
+			elseif string.sub(what, 1, 3) == "hp " then
+				T.N("ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->", me, tonumber(string.sub(what, 4)) or 50, string.rep("\0", 16), false, false)
+			elseif n ~= nil then
+				local by = string.rep("\0", 16)
+				for _, b in T.S.bots do -- an enemy did it
+					if not b.isPlayer and not b.dead and b.handle ~= nil and T.me_bot() ~= nil and b.team ~= T.me_bot().team then
+						by = b.handle
+						break
+					end
+				end
+				T.N("PED::APPLY_DAMAGE_TO_PED", "h,i32,i32,h,b,u32->", me, n, 0, by, false, 0x362C337E)
+			end
+			local _, hp = T.N("ENTITY::GET_ENTITY_HEALTH", "h->i32", me)
+			local _, top = T.N("ENTITY::GET_ENTITY_MAX_HEALTH", "h,b->i32", me, false)
+			local x, y, z = T.coords(me)
+			T.dbg(string.format("ME: health %s of %s, dead %s, down %s, at %.0f,%.0f,%.0f, round %d %s", tostring(hp), tostring(top), tostring(T.ask("ENTITY::IS_ENTITY_DEAD", "h->b", me)),
+				tostring(I.me.is_down()), x or 0, y or 0, z or 0, T.S.round, T.S.state))
+		end
+	elseif string.sub(what, 1, 6) == "build " then -- "build open 0 0 9": keys of build mode one after another
+		for key in string.gmatch(string.sub(what, 7), "%S+") do
+			local lines = I.build.press(key)
+			T.dbg(string.format("BUILD %s: %s | %s | %s", key, lines[1], lines[2], T.S.roundTag or ""))
+		end
+	elseif what == "key entry" then -- the keys of prep and of F, pressed by the test
+		I.x.prep.fake.entry = true
+	elseif what == "key place" then
+		I.x.prep.fake.place = true
+	elseif what == "key f" or what == "key f-up" then
+		I.x.down.fake = what == "key f"
+	elseif string.sub(what, 1, 5) == "goto " then -- "goto X Y Z": put the player there
+		local x, y, z = string.match(what, "^goto (%S+) (%S+) (%S+)$")
+		local a, b, c = tonumber(x), tonumber(y), tonumber(z)
+		local me = T.player_ped()
+		if me ~= nil and a ~= nil and b ~= nil and c ~= nil then
+			T.set_ped_pos(me, a, b, c)
+		end
+	elseif what == "beside" then -- knock down the nearest enemy that can be arrested and stand next to them
+		local me, mine = T.player_ped(), T.me_bot()
+		if me ~= nil and mine ~= nil then
+			local mx, my = T.coords(me)
+			local best, far = nil, math.huge
+			for _, b in T.S.bots do
+				local h = b.handle
+				if not b.isPlayer and not b.dead and b.team ~= mine.team and T.bot_role(b) ~= "police" and h ~= nil and T.valid(h) then
+					local x, y = T.coords(h)
+					if x ~= nil and mx ~= nil and T.dist2d(mx, my, x, y) < far then
+						best, far = h, T.dist2d(mx, my, x, y)
+					end
+				end
+			end
+			if best ~= nil then
+				local x, y, z = T.coords(best)
+				T.set_ped_pos(me, x + 0.9, y, z)
+				T.N("ENTITY::SET_ENTITY_HEALTH", "h,i32,h,b,b->", best, 45, string.rep("\0", 16), false, false)
+				T.dbg("beside: an enemy put down next to you")
+			end
+		end
+	elseif what == "to-down" then -- stand next to the enemy who is lying down
+		local me, mine = T.player_ped(), T.me_bot()
+		for _, b in T.S.bots do
+			local h = b.handle
+			if me ~= nil and mine ~= nil and b.down and not b.dead and not b.isPlayer and b.team ~= mine.team and h ~= nil and T.valid(h) then
+				local x, y, z = T.coords(h)
+				T.set_ped_pos(me, x + 0.6, y, z + 0.3)
+				T.dbg("to-down: next to " .. b.team .. b.idx)
+				break
+			end
+		end
+	elseif what == "bombs" then -- how many sticky bombs the player has
+		local me = T.player_ped()
+		local ok, kind = T.N("WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON", "h,u32->u32", me, 0x25EAE03C)
+		local ok2, n = T.N("WEAPON::GET_PED_AMMO_BY_TYPE", "h,u32->i32", me, if ok then kind else 0)
+		T.dbg(string.format("BOMBS: %s", if ok2 then tostring(n) else "?"))
+	elseif what == "checks" then -- every file's own checks: no world, no save touched
+		local good, bad = 0, 0
+		for name, M in { build = I.build, prep = I.x.prep, round = I.round, settings = I.set, me = I.me, down = I.x.down, gear = I.gear } :: { [string]: any } do
+			local ok, list = pcall(M.test)
+			if not ok or type(list) ~= "table" then
+				bad += 1
+				T.dbg("CHECK FAIL " .. name .. ": " .. tostring(list))
+				continue
+			end
+			for _, r in list do
+				local fine, text = if r.ok ~= nil then r.ok else r[1], r.text or r[2]
+				if fine then
+					good += 1
+				else
+					bad += 1
+					T.dbg("CHECK FAIL " .. name .. ": " .. tostring(text))
+				end
+			end
+		end
+		T.dbg(string.format("CHECKS DONE: %d ok, %d failed", good, bad))
+	elseif string.sub(what, 1, 4) == "set " then -- "set practice 1", "set barricades false"
+		local key, v = string.match(what, "^set (%S+) (%S+)$")
+		if key ~= nil then
+			I.set.set(key, if v == "true" then true elseif v == "false" then false else tonumber(v))
+			T.dbg(string.format("setting %s = %s", key, tostring(I.set.get(key))))
+		end
 	elseif what == "gear" then -- read what you carry
 		I.gear.look()
 	elseif what == "gear-on" or what == "gear-off" then -- the chosen guns for you too, in this session

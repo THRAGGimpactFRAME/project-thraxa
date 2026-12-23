@@ -3,7 +3,7 @@ A 5v5v5 competitive mode for GTA VI (1.0.2.1, vodka/VISE), inspired by Rainbow S
 Offline prototype with bots first; multiplayer (SixM) later.
 
 ## Match structure
-- Location: La Cascara Motel (Kolt & Associates crime operation base).
+- Location: the setup in use. Setup 1 is La Cascara Motel (Kolt & Associates crime operation base); build mode makes others anywhere on the map.
 - 3 teams x 5: GUARDS (defend base + loot), RAIDERS (steal loot), POLICE (sabotage both).
 - 6 rounds. Guards and Raiders SWAP roles each round. Police never swap.
 - Dead players stay dead until the round ends.
@@ -13,12 +13,14 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Down they cannot fight and bots leave them alone. More hits kill them. They die after 45 s, and at once when nobody of their team is left standing, so a round never waits for them.
 - A teammate revives them by holding F (Triangle / Y) within 3 m for 5 s without letting go; they get up with 90 of 150 health. Their marker is yellow while down, and a bar shows the hold and the seconds left.
 - A downed guard still counts as alive for the lock-in and the roof. A downed raider keeps their bags until they die.
-- Not yet: the player being knocked down, and bots reviving.
+- You go down too: at about 45% of your health, as long as a teammate is standing. Down you lie flat and cannot shoot or loot; bots leave you alone. 45 s, then you are out. A single very big hit can still kill at once.
+- A teammate bot with no enemy in sight and within 25 m revives you or another bot (5 s next to them).
+- Arrest: an officer holds F for 3 s on a downed guard or raider. They are out for the round, their bags drop, and the police get $5,000 (a first number, easy to change). F order: revive, then arrest, then loot.
 
 ## Loot
 - Round pot: 100,000 in goods (drugs / jewelry / marked bills) inside the base, on ONE of the marked loot spots (picked at random each round). The base's own game loot is removed.
-- Goods are weed/pills packages worth $5k each (a value the mode keeps, not the game); the game's own pickup prompt takes them and the game puts its shoulder bag on you. The game prices weed at $600 and pills at $1,050 and scripts can't change that, so the mode draws its own bag row over the game's: +$5k per package, a ring per bag that is full at 20k. All but one of the packs are taken out of the game's own bag right after pickup (with none left the shoulder bag would come off). Packages have physics: they fall on the table or floor under the mark, and a kicked one stays loot.
-- A bag holds 20k. A raider carries 0, 1 or 2 bags (up to 40k); a full bag stops filling and the next package starts the second bag. Each bag keeps its own amount; a dropped bag keeps what was in it.
+- Goods are weed and pill packages. 12 of them really fill the game's bag, so each is worth a twelfth of $20k (about $1,667) and 60 make the $100k pot. The value is the mode's, not the game's: the game prices weed at $600 and pills at $1,050 and scripts can't change that, so the mode draws its own bag row over the game's: the money per package and a ring per bag that is full at 20k. The packs stay in the game's bag during the round and are removed when the next round starts or the match ends. Packages have physics: they fall on the table or floor under the mark, and a kicked one stays loot.
+- A bag holds 20k. A raider carries 0, 1 or 2 bags (up to 40k). The second bag is the game's own: when the first is full the character pulls it out and holds it in the left hand while it fills. Each bag keeps its own amount; a dropped bag keeps what was in it.
 - Only 5 bags may be started per round across the whole raider team (5 x 20k = the 100k pot).
 - A raider who dies drops their bags on the floor (map marker); any raider with a free hand picks one up by walking over it, bots fetch nearby ones.
 - Filling a bag takes time (full 100k ≈ 1–2 min across the team).
@@ -32,13 +34,13 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - CLOSED FLOOR ZONES (optional, up to 3): marked areas nobody may enter, on one floor only.
 - ROAD BLOCKS and SPIKE TRAPS stand at their marks (up to 2 each) from the start of the round.
 - BASE ZONE: the motel building, outlined by marked corners joined in order (A->B->C->...->A). Raiders who enter cannot leave until ALL 5 guards are dead.
-- Crossing the line (a vault, a slide) puts the player back where they stood 1 second earlier.
+- Crossing the line (a vault, a slide): "Get back!" for 2 s, with no looting or shooting, then the player is put back where they stood 1 second earlier. Bots are put back at once.
 - POLICE ZONE: 1 km radius centered on the base. Once police enter it (in a car or on foot)
   they cannot leave it for the rest of the round.
 
 ## Police dispatch
 - Timer starts at the FIRST REAL HIT (first bullet or melee that damages a player of either
-  team; missed shots do not count).
+  team; missed shots do not count) or at the first package a raider takes (loot alarm, can be switched off).
 - 1 minute after that, police spawn at the marked police spot (2 km away if none is marked) in marked police Buffalo sedans and drive to the scene with sirens on.
 - Map: guards and raiders see the police as blue dots, but never each other. The police see neither team. Your own team is always shown; getaway cars only to raiders.
 - Testing view (`X.TEST_VIEW` in thraxa_zones.luau, on for now): every enemy is also marked through walls, guards and raiders red, police blue. Set it to false for a real match.
@@ -83,15 +85,22 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Every living teammate has a green marker with a down arrow over their head, also seen through walls and shown on the map. The game draws it; on another floor it becomes a green up or down arrow.
 - Doors of the building that the game keeps locked, barred or jammed are opened up during a match and given back afterwards.
 - Loot spots also show in the world and through walls ($); the marker goes when the spot is empty.
-- The second bag is a second sports bag (grey), resting on the game's orange one.
 - Map blips: a letter and colour per kind ($ loot, B dropped bags, C cars, H heli).
 - Raider getaway cars stand on the ground on their wheels, facing the way they were marked, and can't be damaged while empty.
 
+## Before and around a match
+- BUILD MODE (hold 8 with no match running): walks through building corners, roof helicopter, guard spawns, loot, raider spawns, getaway cars, police spot and the optional parts. 9 marks, / takes back, 0 next, 7 back. Walk tour and drive-the-route fill in spots for you. Setups are saved by name; a match can't start while something needed is missing.
+- PREP (30 s): a raider picks which raider spawn to start from (T); guards put down three barricades (9).
+- SETTINGS in the VISE menu (Insert): round time, police delay, rounds, pot, enemy markers, practice (no enemies, or bots that don't shoot), time of day, weather, loot alarm, barricades, your own knock-down, guns per side. They count from the next match.
+- REPORT after each round: money moved, kills, bags, best player, who won and why, with the records of that setup.
+- Guns: a primary and a handgun per side. Bots get them; you can hold yours only if you carry it already. Nothing is added to or removed from the save.
+- After you die the camera follows a living teammate; T goes to the next one, and after the last back to your own view.
+
 ## Open questions (defaults chosen for prototype)
-1. Round timer: 10 min default.  2. Same base all 6 rounds: yes (La Cascara Motel).
+1. Round timer: 10 min default.  2. Same base all 6 rounds: yes, the setup in use.
 3. Police confiscation window: until round end.  4. Bots respawn: never mid-round.
 
 ## Safety
-- Drop-in files only: `project_thraxa.luau` in release\scripts and the five `thraxa_*.luau` files in release\scripts\lib. No game files touched.
+- Drop-in files only: `project_thraxa.luau` in release\scripts and the `thraxa_*.luau` files in release\scripts\lib. No game files touched.
 - Disabled by default; 7 starts/restarts a match, 0 ends the round (hold 2 s: the match). Delete/rename the file (or run
   disable.bat) to remove it fully. VISE hot-reloads scripts, so changes apply live.

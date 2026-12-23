@@ -519,8 +519,7 @@ end
 -- The game prices weed at $600 and pills at $1,050 and no script can change that, so (the user's
 -- choice, 2026-12-22) its bag row is covered by this one, on a dark plate in the same place:
 -- every package adds ITEM_VALUE, the ring fills up to BAG_MAX, a second bag gets a ring of its own.
--- X.count_tick takes the packs out of the game's bag right after the pickup, all but one: with none
--- left the game takes the shoulder bag off your back.
+-- The packs stay in the game's bag until the round ends, so the game itself fills it and pulls out the second one.
 -- The digits are our own drawing: each is a list of x, y, width, height on a grid 12 high.
 X.DIGITS = {
 	["0"] = { w = 8, up = 0, 1, 0, 6, 1, 0, 1, 8, 1, 0, 2, 3, 8, 5, 2, 3, 8, 0, 10, 8, 1, 1, 11, 6, 1 },
@@ -536,6 +535,7 @@ X.DIGITS = {
 	["$"] = { w = 8, up = 1, 3, 0, 2, 1, 1, 1, 6, 1, 0, 2, 8, 1, 0, 3, 3, 1, 5, 3, 3, 1, 0, 4, 4, 1, 0, 5, 7, 1, 1, 6, 7, 1, 4, 7, 4, 1, 0, 8, 3, 2, 5, 8, 3, 2, 0, 10, 8, 1, 1, 11, 6, 1, 3, 12, 2, 1 },
 	[","] = { w = 4, up = 0, 1, 9, 3, 3, 1, 12, 2, 1, 1, 13, 1, 1 },
 } :: { [string]: any }
+X.gunOut = true -- a gun in your hand (X.count_tick)
 X.bagText = "" -- what the counter shows now (self-test)
 function X.bag_draw(fills: { number }, total: number, max: number)
 	local ui: any = vise.ui
@@ -557,9 +557,10 @@ function X.bag_draw(fills: { number }, total: number, max: number)
 	for c in string.gmatch(text, ".") do
 		wide += X.DIGITS[c].w + 1
 	end
-	-- Second row, right under the gun. With Tab held the game puts your two wallets there and the bag third.
+	-- The game's row is the second one, under the gun, and the first one with no gun in your hand. With Tab
+	-- held the game puts your two wallets there and the bag third.
 	local okt, tab = pcall((vise :: any).input.is_key_down, 9)
-	local cy = (if okt and tab == true then 216 else 140) * k
+	local cy = (if okt and tab == true then 216 elseif X.gunOut then 140 else 45) * k
 	local cx = vw - 48 * k
 	local left = cx - 38 * k * #fills + 12 * k - wide * u
 	ui.draw_rect(left - 8 * k, cy - 19 * k, cx + 20 * k - left + 8 * k, 38 * k, 0.03, 0.04, 0.05, 0.96, 10 * k)
@@ -737,13 +738,16 @@ function X.police_wait(T: any)
 	local x, y, z = T.coords(me)
 	local m, w = T.CFG.MOTEL, X.waitAt
 	if x ~= nil and w ~= nil and not S.dispatchStarted and T.dist2d(x, y, m.x, m.y) > 350.0 then
+		if not X.prep.outside(nil, true, nil, "wait") then
+			return
+		end
 		if T.ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false) then
 			T.N("TASK::CLEAR_PED_TASKS_IMMEDIATELY", "h,b,b->", me, false, false)
 		end
 		T.set_ped_pos(me, w.x, w.y, w.z)
 		return
 	end
-	if x ~= nil and T.in_building(x, y, z) then
+	if x ~= nil and T.in_building(x, y, z) and X.prep.outside(nil, true, nil, "waitin") then
 		local ox, oy = T.outside_point(x, y)
 		T.set_ped_pos(me, ox, oy, T.bldg_ground_z() + 0.5)
 		pcall(vise.subtitle.show, "Police wait outside until the call comes", 2500)
@@ -766,6 +770,9 @@ end
 local SIGHT_RANGE = 60.0 -- bots only engage enemies they can actually see within this range
 local CLOSE_RANGE = 20.0 -- ...or hear/feel this close
 function X.nearest_enemy(T: any, role: string, h: string): string?
+	if T.Icons.set ~= nil and T.Icons.set.passive() then
+		return nil -- practice: bots do not fight
+	end
 	local x, y, z = T.coords(h)
 	if x == nil then
 		return nil
@@ -936,6 +943,7 @@ function X.keep(T: any, h: string, target: string): boolean
 	return (d ~= nil and d.o == target and d.see and T.S.clock - d.t0 < 5.0 and T.valid(target) and (X.down :: any).is(target) ~= true and not T.ask("ENTITY::IS_ENTITY_DEAD", "h->b", target)) == true
 end
 X.down = require("thraxa_down") :: any -- knock-downs and revives
+X.prep = require("thraxa_prep") :: any -- entry pick, barricades, "Get back!", loot alarm
 function X.duel_tick(T: any)
 	X.down.tick(T)
 	local now = T.S.clock
@@ -976,6 +984,9 @@ function X.duel_tick(T: any)
 				local ok, got = T.N("WEAPON::GET_CURRENT_PED_WEAPON", "h,buf,i32,b->b", h, wb, 0, false)
 				local gun = if ok and got == true then buffer.readu32(wb, 0) else 0
 				X.duelLog.hits += 1
+				if T.Icons.round ~= nil then
+					T.Icons.round.hit(h, d.o)
+				end
 				if not X.down.hit(T, d.o, X.HIT[gun] or 24) then
 					T.N("PED::APPLY_DAMAGE_TO_PED", "h,i32,i32,h,b,u32->", d.o, X.HIT[gun] or 24, 0, h, false, gun)
 				end
@@ -1071,116 +1082,18 @@ function X.police_go(b: any, car: string?, T: any)
 		local cx, cy, cz, deg = T.police_car_spot(T.car_of(b.idx))
 		X.myCar = { h = car, x = cx, y = cy, z = cz, hd = math.rad(deg), t = T.S.clock + 15.0, at = T.S.clock + 1.0, hits = 0 }
 	end
-	T.S.roundTag = "POLICE: drive to the motel"
-	pcall(vise.subtitle.show, "The call is in: drive to the motel", 4000)
+	T.S.roundTag = "POLICE: drive to " .. T.Icons.build.place_name()
+	pcall(vise.subtitle.show, "The call is in: drive to " .. T.Icons.build.place_name(), 4000)
 	T.dbg("you are police: placed" .. (if car ~= nil then " in your car" else " on foot"))
 end
 
--- ---- The second bag -------------------------------------------------------------------------
--- The game has one loot bag and puts everything in it. Once that is full, a second one of the same
--- kind is made and pinned to the first: it moves exactly as the first does and never cuts into it.
-X.BAG = "prop_am_con_bag_player_duffle_01a"
-X.BAG2 = { off = { 0.0, 0.1, 0.3 }, rot = { 0.0, 0.0, 0.0 } } :: any -- place and turn (radians) in the first bag's own frame
-X.bag2 = { t = 0.0, worn = false, obj = nil :: string?, on = nil :: string?, asked = nil :: any, wait = 0.0, look = 0.0, fails = 0, old = {} :: { [string]: boolean } }
-function X.game_bag(T: any): string? -- the game's own bag on your back
+-- ---- The second bag: the game's own ----------------------------------------------------------
+-- The packs stay in the game's bag during a round, so the game fills it, and with pack BAG_PACKS + 1
+-- your character pulls out a second bag and holds it in the left hand. Nothing is attached by the mod.
+function X.bags_out(T: any): number -- bags the game shows on you
 	local me = T.player_ped()
-	local x, y, z
-	if me ~= nil then
-		x, y, z = T.coords(me)
-	end
-	if x == nil or T.mm3(X.BAG) == nil then
-		return nil
-	end
-	local on = X.bag2.on -- known already: ours can be the nearer one
-	if on ~= nil and T.valid(on) and T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", on, me) then
-		return on
-	end
-	local h = T.find_object(x, y, z, 1.2, {}, T.mm3(X.BAG))
-	return if h ~= nil and T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", h, me) then h else nil
-end
-function X.bag2_pin(T: any)
-	local B, P = X.bag2, X.BAG2
-	T.N("ENTITY::ATTACH_ENTITY_TO_ENTITY", "h,h,i32,v3,v3,b,b,b,b,i32->", B.obj, B.on, -1, P.off[1], P.off[2], P.off[3], P.rot[1], P.rot[2], P.rot[3], false, false, false, false, 2)
-end
-function X.bag2_off(T: any)
-	local B = X.bag2
-	if B.obj ~= nil then
-		if T.valid(B.obj) then
-			T.N("ENTITY::DETACH_ENTITY", "h,b,b->", B.obj, false, false)
-			T.delete_object(B.obj)
-		end
-		T.dbg("second bag: off")
-	end
-	B.obj, B.on, B.worn = nil, nil, false
-end
-function X.bag2_tick(dt: number, T: any)
-	local B, S = X.bag2, T.S
-	local b = T.me_bot()
-	local more = S.active and b ~= nil and not b.dead and not b.escaped and T.bot_role(b) == "raider" and b.bags > 1
-	B.t = if more then B.t + dt else 0.0
-	local me = T.player_ped()
-	local want = B.t > 0.3 and me ~= nil and not T.ask("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false)
-	if B.asked ~= nil then -- one is on its way: it comes high over your head, away from any bag on the floor
-		B.asked.t += dt
-		local h = T.find_object(B.asked.x, B.asked.y, B.asked.z, 2.0, B.old, T.mm3(X.BAG))
-		if h ~= nil and not T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", h, me) then
-			B.asked, B.obj, B.on = nil, h, nil
-			T.N("ENTITY::SET_ENTITY_VISIBLE", "h,b->", h, false) -- until it sits right
-			T.N("ENTITY::SET_ENTITY_COLLISION", "h,b,b,b->", h, false, false, false)
-		elseif B.asked.t > 6.0 then
-			B.asked = nil
-			B.fails += 1
-			B.wait = 2.0
-			T.dbg("second bag: the game did not make it")
-		end
-		return
-	end
-	if not want then
-		B.fails = 0
-		if B.obj ~= nil then
-			X.bag2_off(T)
-		end
-		return
-	end
-	B.wait -= dt
-	if B.obj ~= nil and not T.valid(B.obj) then
-		B.obj, B.on, B.worn = nil, nil, false
-	end
-	if B.obj == nil then
-		local x, y, z = T.coords(me)
-		if B.wait > 0.0 or B.fails >= 4 or x == nil or X.game_bag(T) == nil then
-			return
-		end
-		B.asked = { x = x, y = y, z = z + 4.0, t = 0.0 }
-		B.old = {}
-		local there = T.find_object(x, y, z + 4.0, 2.0, {}, T.mm3(X.BAG))
-		if there ~= nil then
-			B.old[there] = true
-		end
-		T.N("VISE::_CREATE_OBJECT", "u64,v3,b->i32", T.mm3(X.BAG), x, y, z + 4.0, false)
-		return
-	end
-	B.look -= dt
-	if B.look > 0.0 then
-		return
-	end
-	B.look = 0.25
-	local game = X.game_bag(T)
-	if game == nil then -- the game put its bag away for a moment: so is ours
-		if B.worn then
-			B.worn = false
-			T.N("ENTITY::SET_ENTITY_VISIBLE", "h,b->", B.obj, false)
-		end
-		return
-	end
-	if B.on ~= game or not T.ask("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", B.obj, game) then
-		B.on, B.worn = game, false
-		X.bag2_pin(T)
-	elseif not B.worn then
-		B.worn = true
-		T.N("ENTITY::SET_ENTITY_VISIBLE", "h,b->", B.obj, true)
-		T.dbg("second bag: on your back")
-	end
+	local ok, n = T.N("ENTITY::_GET_NUMBER_OF_FILLED_CARRY_SLOTS", "h->i32", me or "0")
+	return if me ~= nil and ok and type(n) == "number" then n else 0
 end
 
 -- ---- Every pack counts ------------------------------------------------------------------------
@@ -1197,6 +1110,13 @@ function X.count_tick(dt: number, T: any)
 	local step = C.t
 	C.t = 0.0
 	local me, b = T.player_ped(), T.me_bot()
+	if me ~= nil then
+		local gun = T.ask("WEAPON::IS_PED_ARMED", "h,i32->b", me, 4)
+		if gun ~= X.gunOut then
+			X.gunOut = gun
+			T.dbg("bag row: gun in hand " .. tostring(gun))
+		end
+	end
 	if not S.active or S.state ~= "active" or me == nil or b == nil or b.dead or T.bot_role(b) ~= "raider" then
 		C.base, C.more, C.less = nil, 0.0, 0.0
 		return
@@ -1204,6 +1124,11 @@ function X.count_tick(dt: number, T: any)
 	if #X.goods.boxes == 0 or X.goods.job ~= nil or #X.goods.queue > 0 then -- the inventory is being read or cleaned
 		C.base = nil
 		return
+	end
+	local out = X.bags_out(T)
+	if out ~= C.out then
+		T.dbg(string.format("GAME BAGS: %d on you now (before %d) after package %d, $%d, packs in the inventory %d", out, C.out or 0, S.promptsMade, b.bag, C.own))
+		C.out = out
 	end
 	local packs = {} :: { any } -- every stack of goods in the bags
 	local have, each, read = 0, {} :: { [string]: number }, 0 -- (asking for an item's total by its name always answers 0)
@@ -1276,22 +1201,6 @@ function X.count_tick(dt: number, T: any)
 	C.less = if off < 0 then C.less + step else 0.0
 	if off == 0 then
 		C.each = each
-		-- Booked: out of the game's bag, all but one (see X.bag_draw). Never a pack you had before the match.
-		local new = 0
-		for _, r in packs do
-			new += math.max(0, r.n - ((X.goods.known or {})[r.g] or 0))
-		end
-		if X.goods.known ~= nil and new > 1 and C.taken < booked and S.clock - S.cash.takeT > 3.0 then -- not while the grab is still playing
-			for _, r in packs do
-				if r.n > (X.goods.known[r.g] or 0) then
-					local g = buffer.create(32)
-					buffer.writestring(g, 0, r.g)
-					N("WEAPON::_REMOVE_WEAPON_FROM_PED_BY_GUID", "h,buf,u32->i32", me, g, 0x8F86DE4F)
-					C.asked = r
-					break
-				end
-			end
-		end
 	elseif C.less > 4.0 then -- a grab called off half-way (it counts), or packs taken away between rounds
 		C.base, C.each, C.less = have - booked, each, 0.0
 	elseif C.more > 1.5 then
@@ -1333,6 +1242,27 @@ X.auto = nil :: any
 function X.auto_start()
 	X.auto = { phase = "wait", t = 0.0, ctl = 1, found = 1, tries = 0, miss = 0, extra = 0, booked = 0, past = 0 }
 end
+-- Is a safe in the way of a package? There the game offers "plant explosive" on F, which would use up a
+-- sticky bomb of the player (2026-12-23), so the test leaves such a package alone.
+local SAFES = { "prop_am_rob_safe_reinforced_medium_01a", "prop_am_rob_safe_reinforced_large_01a" }
+function X.near_safe(T: any, mx: number, my: number, mz: number, bx: number, by: number): boolean
+	for _, name in SAFES do
+		for _, mission in { false, true } do
+			local ok, h = T.N("OBJECT::GET_CLOSEST_OBJECT_OF_TYPE", "v3,f32,u64,u64,b->h", mx, my, mz, 3.0, vise.mm3_64(name), 0, mission)
+			local sx, sy = nil, nil
+			if ok and h ~= nil then
+				sx, sy = T.coords(h)
+			end
+			if sx ~= nil and sy ~= nil then
+				local turn = math.atan2(sy - my, sx - mx) - math.atan2(by - my, bx - mx)
+				if math.abs((turn + math.pi) % (2.0 * math.pi) - math.pi) < 0.9 or T.dist2d(bx, by, sx, sy) < 1.0 then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
 function X.auto_tick(dt: number, T: any)
 	local A = X.auto
 	if A == nil then
@@ -1373,7 +1303,10 @@ function X.auto_tick(dt: number, T: any)
 				local hx, hy, hz = T.coords(h)
 				-- about a step away is best: right under your feet the game offers nothing
 				local off = if hx ~= nil and mx ~= nil then math.abs(T.dist2d(mx, my, hx, hy) - 0.9) else math.huge
-				if off < bd then
+				if off < bd and X.near_safe(T, mx, my, mz, hx, hy) then
+					off = math.huge
+				end
+				if off < bd and not (A.skip or {})[h] then -- (one that would not come twice is left alone)
 					best, bd, bx, by, bz, spot = h, off, hx, hy, hz, sp
 				end
 			end
@@ -1388,6 +1321,7 @@ function X.auto_tick(dt: number, T: any)
 			T.set_ped_pos(me, spot.x, spot.y, spot.z)
 		end
 		pcall(N, "ENTITY::SET_ENTITY_HEADING", "h,f32->", me, math.atan2(-(bx - mx), by - my) % (2.0 * math.pi))
+		A.now = best
 		A.booked, A.past, A.dist, A.dz = S.promptsMade, X.past, T.dist2d(mx, my, bx, by), bz - mz
 		A.at, A.last, A.sx, A.sy = { x = bx, y = by }, nil, A.sx or 1.0, A.sy or 1.0
 		A.phase, A.t = "turn", 0.0
@@ -1464,7 +1398,7 @@ function X.auto_tick(dt: number, T: any)
 			table.insert(fills, "$" .. tostring(f))
 		end
 		dbg(string.format("AUTOLOOT try %d: %s -> %s (package %.1f m off, %.1f m high) | bags %d [%s] | past the limit %d | packages left %d, vanished %d | counter %s, packs in the game's bag %d, taken out %d, second bag on your back %s", A.tries, c[2],
-			if past then "TAKEN PAST THE LIMIT" elseif took then "taken" else "nothing", A.dist, A.dz, if b ~= nil then b.bags else -1, table.concat(fills, " "), X.past, tracked, gone, X.bagText, X.count.own, X.count.taken, tostring(X.bag2.worn)))
+			if past then "TAKEN PAST THE LIMIT" elseif took then "taken" else "nothing", A.dist, A.dz, if b ~= nil then b.bags else -1, table.concat(fills, " "), X.past, tracked, gone, X.bagText, X.count.own, X.count.taken, tostring(X.bags_out(T))))
 		dbg(string.format("AUTOLOOT SNAP bag%d", A.tries))
 		if (took or past) and A.found == nil then
 			A.found = A.ctl
@@ -1479,11 +1413,15 @@ function X.auto_tick(dt: number, T: any)
 			end
 		else
 			A.miss = if took or past then 0 else A.miss + 1
+			if A.miss >= 2 and not full and A.now ~= nil then
+				A.skip = A.skip or {}
+				A.skip[A.now] = true
+			end
 			if A.wasFull then
 				A.extra += 1
 			end
 			A.wasFull = full
-			if A.extra >= 3 or (not full and A.miss >= 6) or A.tries > 130 then
+			if A.extra >= 3 or (not full and A.miss >= 16) or A.tries > 130 then
 				A.phase = "end"
 			end
 		end
@@ -1509,7 +1447,7 @@ function X.auto_tick(dt: number, T: any)
 end
 
 -- The bag photos of the looting test: you stand on the street, seen from the back, the side and a corner.
-X.PHOTO = { time = 30.0, tries = { X.BAG2 } :: { any }, views = { { "back", 0.0 }, { "side", math.pi / 2 }, { "corner", -0.8 }, { "walk", 0.0 }, { "walk", 0.0 }, { "walk", 0.0 } } :: { { any } }, each = 1.2 }
+X.PHOTO = { time = 30.0, tries = { {} } :: { any }, views = { { "back", 0.0 }, { "side", math.pi / 2 }, { "corner", -0.8 }, { "walk", 0.0 }, { "walk", 0.0 }, { "walk", 0.0 } } :: { { any } }, each = 1.2 }
 function X.photo_tick(A: any, T: any, me: string)
 	local P, N, S = X.PHOTO, T.N, T.S
 	local OFF = "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS"
@@ -1532,29 +1470,6 @@ function X.photo_tick(A: any, T: any, me: string)
 	if A.t < 3.0 then
 		return
 	end
-	if A.told == nil then
-		A.told = true
-		local g = X.game_bag(T)
-		if g ~= nil then -- where the first bag sits and how it lies, seen from you
-			local _, ox, oy, oz = N(OFF, "h,v3->v3", g, 0.0, 0.0, 0.0)
-			local _, px, py, pz = N(OFF, "h,v3->v3", me, 0.0, 0.0, 0.0)
-			local text = ""
-			for i = 0, 3 do
-				local x, y, z = ox - px, oy - py, oz - pz
-				if i > 0 then
-					local _, ax, ay, az = N(OFF, "h,v3->v3", g, if i == 1 then 1.0 else 0.0, if i == 2 then 1.0 else 0.0, if i == 3 then 1.0 else 0.0)
-					x, y, z = ax - ox, ay - oy, az - oz
-				end
-				local d = {}
-				for k = 1, 3 do
-					local _, ax, ay, az = N(OFF, "h,v3->v3", me, if k == 1 then 1.0 else 0.0, if k == 2 then 1.0 else 0.0, if k == 3 then 1.0 else 0.0)
-					table.insert(d, string.format("%.3f", x * (ax - px) + y * (ay - py) + z * (az - pz)))
-				end
-				text ..= (if i == 0 then "at " else " axis" .. i .. " ") .. table.concat(d, ",")
-			end
-			T.dbg("AUTOLOOT: first bag (right, ahead, up) " .. text)
-		end
-	end
 	local shot = P.list[A.n + 1]
 	if shot == nil then
 		return
@@ -1569,13 +1484,6 @@ function X.photo_tick(A: any, T: any, me: string)
 	elseif ok and type(yaw) == "number" then
 		N("ENTITY::SET_ENTITY_HEADING", "h,f32->", me, (yaw + shot[2][2]) % (2.0 * math.pi))
 	end
-	if A.try ~= shot[1] then
-		A.try = shot[1]
-		X.BAG2 = P.tries[A.try]
-		if X.bag2.obj ~= nil and X.bag2.on ~= nil then
-			X.bag2_pin(T)
-		end
-	end
 	if A.t >= A.next then
 		A.n += 1
 		A.next += P.each
@@ -1585,6 +1493,7 @@ end
 
 function X.init(T: any)
 	X.T = T
+	X.prep.init(T)
 	local S = T.S
 	local CFG = T.CFG
 	local marks = T.marks
@@ -1674,6 +1583,9 @@ function X.init(T: any)
 				b.fzT, b.fzA, b.fzB = S.clock, b.fzB, { x = x, y = y, z = z }
 			end
 			return false
+		end
+		if b.isPlayer and not X.prep.outside(nil, true, nil, "floor") then
+			return true
 		end
 		local p = b.fzA or b.fzB
 		if p ~= nil and dist2d(p.x, p.y, x, y) < 12.0 and math.abs(p.z - z) < 6.0 and X.floor_hit(p.x, p.y, p.z) == nil then
@@ -1863,6 +1775,7 @@ function X.init(T: any)
 	-- Fills each piece with upright strips (the overlay only has straight boxes), brighter at the foot.
 	function X.wall_draw()
 		X.down.draw()
+		X.prep.draw()
 		if #X.wall == 0 then
 			return
 		end
