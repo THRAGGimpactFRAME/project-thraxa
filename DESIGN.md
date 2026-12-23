@@ -86,15 +86,18 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Doors of the building that the game keeps locked, barred or jammed are opened up during a match and given back afterwards.
 - Loot spots also show in the world and through walls ($); the marker goes when the spot is empty.
 - Map blips: a letter and colour per kind ($ loot, B dropped bags, C cars, H heli).
+- Game cars without seat data (sometimes a Baller ST-D near the motel) are left alone: looking for one closes the game. A model that did it once is remembered and never looked for again.
 - Raider getaway cars stand on the ground on their wheels, facing the way they were marked, and can't be damaged while empty.
 
 ## Before and around a match
-- BUILD MODE (hold 8 with no match running): walks through building corners, roof helicopter, guard spawns, loot, raider spawns, getaway cars, police spot and the optional parts. 9 marks, / takes back, 0 next, 7 back. Walk tour and drive-the-route fill in spots for you. Setups are saved by name; a match can't start while something needed is missing.
-- PREP (30 s): a raider picks which raider spawn to start from (T); guards put down three barricades (9).
-- SETTINGS in the VISE menu (Insert): round time, police delay, rounds, pot, enemy markers, practice (no enemies, or bots that don't shoot), time of day, weather, loot alarm, barricades, your own knock-down, guns per side. They count from the next match.
+- BUILD MODE (hold Ctrl+8 with no match running): walks through building corners, roof helicopter, guard spawns, loot, raider spawns, getaway cars, police spot and the optional parts. Ctrl+9 marks, / takes back, Ctrl+0 next, Ctrl+7 back. Walk tour and drive-the-route fill in spots for you. Setups are saved by name; a match can't start while something needed is missing.
+- PREP (30 s): a raider picks which raider spawn to start from (Ctrl+3); guards put down three barricades (Ctrl+9).
+- MENU (Ctrl+2, or Insert for the VISE menu with the mouse): custom match, hotkeys, guns. Settings: police on or off, round time, police delay, rounds, pot, enemy markers, practice (no enemies, or bots that don't shoot), time of day, weather, loot alarm, barricades, your own knock-down, guns per side. They count from the next match.
+- POLICE OFF makes it a 5v5: guards against raiders only. No officers, no police cars, no road blocks or spike traps, no loot alarm, nothing is seized, and the police side can't be chosen. The setup then needs no police spot.
+- HOTKEYS: one key or two held together, changed in the menu. Two actions never share one: a taken hotkey is swapped. Ctrl, Shift, Alt, Enter, Space, W, A, S or D alone are refused.
 - REPORT after each round: money moved, kills, bags, best player, who won and why, with the records of that setup.
 - Guns: a primary and a handgun per side. Bots get them; you can hold yours only if you carry it already. Nothing is added to or removed from the save.
-- After you die the camera follows a living teammate; T goes to the next one, and after the last back to your own view.
+- After you die the camera follows a living teammate; Ctrl+3 goes to the next one, and after the last back to your own view.
 
 ## Open questions (defaults chosen for prototype)
 1. Round timer: 10 min default.  2. Same base all 6 rounds: yes, the setup in use.
@@ -102,5 +105,5 @@ Offline prototype with bots first; multiplayer (SixM) later.
 
 ## Safety
 - Drop-in files only: `project_thraxa.luau` in release\scripts and the `thraxa_*.luau` files in release\scripts\lib. No game files touched.
-- Disabled by default; 7 starts/restarts a match, 0 ends the round (hold 2 s: the match). Delete/rename the file (or run
+- Disabled by default; Ctrl+7 starts/restarts a match, Ctrl+0 ends the round (hold 2 s: the match). Delete/rename the file (or run
   disable.bat) to remove it fully. VISE hot-reloads scripts, so changes apply live.

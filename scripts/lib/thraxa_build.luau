@@ -24,24 +24,24 @@ local NAMES: { [string]: string } = {
 
 local STEPS: { { id: string, title: string, role: string?, want: number?, optional: boolean?, help: string } } = {
 	{ id = "setup", title = "Which setup", help = "9 switches to your next setup. / removes this one, only when it has no marks at all." },
-	{ id = "new", title = "New setup", help = "Stand at the new place and press 9 twice. The other setups stay as they are." },
-	{ id = "building", title = "Building corners", role = "building", want = 3, help = "Walk round the outer walls. At each corner aim at it and press 9 (or hold Y and shoot it). Keep the order." },
-	{ id = "heli", title = "Roof helicopter", role = "heli", want = 1, help = "Stand on the roof where the helicopter waits and press 9." },
-	{ id = "tour", title = "Walk tour", optional = true, help = "9 starts, walk through the whole building on foot, 9 again: guard spawns and loot spots are spread for you." },
-	{ id = "guard", title = "Guard spawns", role = "guard", want = 5, help = "Stand where a guard starts, inside the building, and press 9." },
-	{ id = "loot", title = "Loot spots", role = "loot", want = 1, help = "Stand on a table or floor inside the building where goods lie, and press 9." },
-	{ id = "raider", title = "Raider spawns", role = "raider", want = 5, help = "Stand outside the building where a raider starts and press 9." },
-	{ id = "car", title = "Getaway cars", role = "car", want = 3, help = "Stand where a car parks, face the way it should point, and press 9. One is enough to play." },
-	{ id = "route", title = "Drive the police route", optional = true, help = "Get in a car far away, press 9, drive the road to the building, 9 again: police spot and road blocks are placed along it." },
-	{ id = "police", title = "Police spot", role = "police", want = 1, help = "Stand on a road far from the building, where police cars start, and press 9. Up to 3." },
-	{ id = "roadblock", title = "Road blocks", role = "roadblock", optional = true, help = "Stand in the middle of a road, face along it, press 9. Up to 2." },
-	{ id = "spikes", title = "Spike traps", role = "spikes", optional = true, help = "Stand in the middle of a road, face along it, press 9. Up to 2." },
-	{ id = "prepzone", title = "Prep zone", role = "prepzone", optional = true, help = "Corners of where guards may go during the 30 s prep. Aim and 9, one after another." },
-	{ id = "floor1", title = "Closed floor 1", role = "floor1", optional = true, help = "Stand on the floor nobody may use and mark its corners with 9." },
-	{ id = "floor2", title = "Closed floor 2", role = "floor2", optional = true, help = "Stand on the floor nobody may use and mark its corners with 9." },
-	{ id = "floor3", title = "Closed floor 3", role = "floor3", optional = true, help = "Stand on the floor nobody may use and mark its corners with 9." },
-	{ id = "check", title = "What is missing", help = "Problems are listed here and marked in the world. 9 checks again." },
-	{ id = "share", title = "Share this setup", help = "9 writes the setup as text to storage and vise.log. tools/setup_share.py saves it to a file." },
+	{ id = "new", title = "New setup", help = "Stand at the new place and press {save} twice. The other setups stay as they are." },
+	{ id = "building", title = "Building corners", role = "building", want = 3, help = "Walk round the outer walls. At each corner aim at it and press {save} (or hold {shot} and shoot it). Keep the order." },
+	{ id = "heli", title = "Roof helicopter", role = "heli", want = 1, help = "Stand on the roof where the helicopter waits and press {save}." },
+	{ id = "tour", title = "Walk tour", optional = true, help = "{save} starts, walk through the whole building on foot, {save} again: guard spawns and loot spots are spread for you." },
+	{ id = "guard", title = "Guard spawns", role = "guard", want = 5, help = "Stand where a guard starts, inside the building, and press {save}." },
+	{ id = "loot", title = "Loot spots", role = "loot", want = 1, help = "Stand on a table or floor inside the building where goods lie, and press {save}." },
+	{ id = "raider", title = "Raider spawns", role = "raider", want = 5, help = "Stand outside the building where a raider starts and press {save}." },
+	{ id = "car", title = "Getaway cars", role = "car", want = 3, help = "Stand where a car parks, face the way it should point, and press {save}. One is enough to play." },
+	{ id = "route", title = "Drive the police route", optional = true, help = "Get in a car far away, press {save}, drive the road to the building, {save} again: police spot and road blocks are placed along it." },
+	{ id = "police", title = "Police spot", role = "police", want = 1, help = "Stand on a road far from the building, where police cars start, and press {save}. Up to 3." },
+	{ id = "roadblock", title = "Road blocks", role = "roadblock", optional = true, help = "Stand in the middle of a road, face along it, press {save}. Up to 2." },
+	{ id = "spikes", title = "Spike traps", role = "spikes", optional = true, help = "Stand in the middle of a road, face along it, press {save}. Up to 2." },
+	{ id = "prepzone", title = "Prep zone", role = "prepzone", optional = true, help = "Corners of where guards may go during the 30 s prep. Aim and press {save}, one after another." },
+	{ id = "floor1", title = "Closed floor 1", role = "floor1", optional = true, help = "Stand on the floor nobody may use and mark its corners with {save}." },
+	{ id = "floor2", title = "Closed floor 2", role = "floor2", optional = true, help = "Stand on the floor nobody may use and mark its corners with {save}." },
+	{ id = "floor3", title = "Closed floor 3", role = "floor3", optional = true, help = "Stand on the floor nobody may use and mark its corners with {save}." },
+	{ id = "check", title = "What is missing", help = "Problems are listed here and marked in the world. {save} checks again." },
+	{ id = "share", title = "Share this setup", help = "{save} writes the setup as text to storage and vise.log. tools/setup_share.py saves it to a file." },
 }
 
 -- ---- Pure logic (no game calls) ------------------------------------------------------------------
@@ -511,7 +511,7 @@ local function take_imports()
 	end
 	if n > 0 and persist() then
 		put("thraxa_import", "")
-		say(string.format("%d shared setup(s) added: hold 8 to pick one", n))
+		say(string.format("%d shared setup(s) added: hold {role} to pick one", n))
 		T.dbg(string.format("build: %d setup(s) imported", n))
 	end
 end
@@ -578,6 +578,13 @@ function M.ready(): (boolean, { string })
 	end
 	M.apply()
 	M.problems = M.check(T.marks)
+	if T.Icons.set.want("police") == false then -- guards against raiders: no police spot needed
+		for i = #M.problems, 1, -1 do
+			if M.problems[i].role == "police" then
+				table.remove(M.problems, i)
+			end
+		end
+	end
 	local ok, texts = true, {}
 	for _, p in M.problems do
 		if p.level == "error" then
@@ -641,7 +648,7 @@ function M.open_build()
 	sync()
 	M.apply()
 	set_step(step)
-	say(if readOnly then "Setups could not be read: marking works, switching is off" else "Build mode open: 8 closes it")
+	say(if readOnly then "Setups could not be read: marking works, switching is off" else "Build mode open: {role} closes it")
 end
 
 function M.close()
@@ -788,7 +795,7 @@ local function press_mark()
 	if d.id == "setup" then
 		if s ~= nil and not readOnly then
 			if #s.list == 1 then
-				say("Only one setup so far: make another on the next step (0)")
+				say("Only one setup so far: make another on the next step ({stop})")
 			else
 				M.switch(s.current % #s.list + 1)
 			end
@@ -801,7 +808,7 @@ local function press_mark()
 			end
 		else
 			confirmNew = T.S.clock + 4.0
-			say("Press 9 again to start a new empty setup")
+			say("Press {save} again to start a new empty setup")
 		end
 	elseif d.id == "tour" or d.id == "route" then
 		local r = record
@@ -814,18 +821,18 @@ local function press_mark()
 					say("Mark the building first, so the route knows where it ends")
 				else
 					record = { kind = d.id, path = { p } }
-					say("Recording: 9 again to finish, / to cancel")
+					say("Recording: {save} again to finish, {undo} to cancel")
 				end
 			end
 		else
 			record = nil
 			if r.kind == "tour" then
 				local g, l = M.finish_tour(r.path)
-				say(if g + l > 0 then string.format("Added %d guard spawns and %d loot spots (/ undoes)", g, l)
+				say(if g + l > 0 then string.format("Added %d guard spawns and %d loot spots ({undo} undoes)", g, l)
 					else "Nothing added: you already have 5 guards and 4 loot spots, or the walk was too short or outside")
 			else
 				local np, nb = M.finish_route(r.path)
-				say(if np + nb > 0 then string.format("Added %d police spots and %d road blocks (/ undoes). Check they are not where police drive", np, nb)
+				say(if np + nb > 0 then string.format("Added %d police spots and %d road blocks ({undo} undoes). Check they are not where police drive", np, nb)
 					else "Nothing added: drive at least 60 m, or clear the old police spot and road blocks first")
 			end
 		end
@@ -960,8 +967,8 @@ function M.tick(dt: number)
 		load_store()
 	end
 	tapped = false
-	local keys = T.Icons.x.KEYS
-	if vise.input.is_down(keys.role) then
+	local keys = T.Icons.keys
+	if keys.down("role") then
 		held += dt
 		if not open and not consumed and held >= M.HOLD and not T.S.active then
 			consumed = true
@@ -994,15 +1001,15 @@ function M.tick(dt: number)
 			end
 		end
 	end
-	if vise.input.just_pressed(keys.start) then
+	if keys.tap("start") then
 		record = nil
 		set_step(step - 1)
-	elseif vise.input.just_pressed(keys.stop) then
+	elseif keys.tap("stop") then
 		record = nil
 		set_step(step + 1)
-	elseif vise.input.just_pressed(keys.save) then
+	elseif keys.tap("save") then
 		press_mark()
-	elseif vise.input.just_pressed(keys.undo) then
+	elseif keys.tap("undo") then
 		press_undo()
 	end
 	record_tick(dt)
@@ -1039,7 +1046,7 @@ function M.lines(): { string }
 	end
 	local r = record
 	if r ~= nil then
-		table.insert(out, string.format("RECORDING: %d points, %.0f m — 9 finishes, / cancels", #r.path, path_length(r.path)))
+		table.insert(out, string.format("RECORDING: %d points, %.0f m — {save} finishes, {undo} cancels", #r.path, path_length(r.path)))
 	end
 	wrap(out, d.help)
 	if d.id == "check" then
@@ -1054,7 +1061,7 @@ function M.lines(): { string }
 			wrap(out, string.format("%d: %s%s", i, if q.level == "error" then "" else "(may be fine) ", q.text))
 		end
 	end
-	table.insert(out, "7 back | 0 next | 9 mark here | / undo | 8 close")
+	table.insert(out, "{start} back | {stop} next | {save} mark here | {undo} undo | {role} close | {menu} menu")
 	table.insert(out, T.S.roundTag or "")
 	return out
 end
@@ -1069,12 +1076,12 @@ function M.draw()
 	local lines = M.lines()
 	vise.ui.draw_rect(327 * k, 99 * k, 720 * k, (#lines * 22 + 12) * k, 0.03, 0.04, 0.05, 0.82, 8 * k)
 	for i, text in lines do
-		vise.ui.draw_text(335 * k, (105 + (i - 1) * 22) * k, text, 255, 255, 255, 255)
+		vise.ui.draw_text(335 * k, (105 + (i - 1) * 22) * k, T.Icons.keys.text(text), 255, 255, 255, 255)
 	end
 end
 
 -- T: helpers from the main script: S, CFG, marks, dbg, coords, player_ped, player_vehicle,
--- add_blip_at, remove_blip, Icons (dd, x.KEYS), role(), set_role(role), mark_here(), poly_reset().
+-- add_blip_at, remove_blip, Icons (dd, keys), role(), set_role(role), mark_here(), poly_reset().
 function M.init(helpers: any)
 	T = helpers
 	local m = T.CFG.MOTEL

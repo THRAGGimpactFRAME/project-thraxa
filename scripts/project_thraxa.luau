@@ -5,13 +5,7 @@
 -- Location: La Cascara Motel, Port Gellhorn (-6866.5, 3958.5).
 -- 6 rounds; Guards & Raiders swap roles each round; Police never swap.
 --
--- Controls:
---   6 = start / restart a match (15 bots; you spectate & can take a slot later)
---   7 = tap: end the current round | hold 2 s: end the whole match
---   8 = toggle this HUD
---   9 = save a mark here | 0 = next mark type | - = clear that type's marks
---   = = in a vehicle: remove that vehicle model every round
---       on foot, next to game goods: remove that goods model every round
+-- Controls: one or two keys each, changed in the menu (Ctrl+2); the list is in thraxa_keys.luau.
 --
 -- Safe removal: delete or rename this file. VISE hot-reloads; nothing in the
 -- game is modified. On unload every spawned bot/vehicle/blip is cleaned up.
@@ -290,7 +284,9 @@ local Icons = {
 	hpDrops = 0, -- times the player lost health (self-test)
 	firstHitBy = "", -- what started the police timer (log / self-test)
 	lab = require("thraxa_lab") :: any, -- test ground, only for tools/lab.sh
-	set = require("thraxa_settings") :: any, -- the match settings menu (Insert)
+	set = require("thraxa_settings") :: any, -- the match settings
+	keys = require("thraxa_keys") :: any, -- hotkeys of one or two keys
+	menu = require("thraxa_menu") :: any, -- the menu on screen: custom match, hotkeys, guns
 	round = require("thraxa_round") :: any, -- report card, records, watching a teammate
 	me = require("thraxa_me") :: any, -- your own knock-down
 	build = require("thraxa_build") :: any, -- build mode: set up a heist anywhere (hold 8)
@@ -550,21 +546,56 @@ local CREATE_TRIES = 5
 local vrefused: { [string]: { n: number, at: number } } = {}
 local V_FLAGS = { 0, 0x7000, 0x2, 0x40, 0x42, 0x1000, 0x1002, 0x1040, 0x1042 } -- 0x1000 = helicopters
 
--- Every GET_CLOSEST_VEHICLE goes through here. The game's lookup reads each nearby vehicle's data with no
--- null check (disassembly: [vehicle+0x9c] -> object -> [+8]), so a vehicle the game is half-way through
--- deleting faults it, and a few faults in a row brought the game down (3 crashes, each just after the area
--- clear at a round change). So: no lookups while S.vlookPause is ahead (set by every area clear), and after
--- one fault none for 30 s. ok=false (paused or faulted) means "try again later", never "nothing there".
+-- Every GET_CLOSEST_VEHICLE goes through here. The game's lookup reads the seats of each nearby vehicle that
+-- matches the model, with no null check (game +0x4AAD563), so a vehicle without seat data faults it, and one
+-- fault closes the game a few seconds later. Such a vehicle is either half-way through being deleted (so: no
+-- lookups while S.vlookPause is ahead, set by every area clear) or one the game keeps that way: a Baller ST-D
+-- 75 m from the motel (2026-12-23, 5 crashes; also with no match running). So a model that faulted is saved
+-- at once and never asked for again. ok=false (paused or faulted) means "try again later", never "nothing there".
 -- (Kept on the Icons table: the main chunk is at Luau's 200-local limit.)
+Icons.badVehicles = { ["0x40992EE4E6B8203D"] = true } :: { [string]: boolean } -- vise-validate: model-hash baller8
+function Icons.skip_vehicle(model: string, on: boolean) -- on the list (saved for good) or off it
+	Icons.badVehicles[model] = if on then true else nil
+	local list: { string } = {}
+	for k in Icons.badVehicles do
+		table.insert(list, k)
+	end
+	pcall(vise.storage.set, "thraxa_bad_vehicles", list)
+end
+do
+	local ok, saved = pcall(vise.storage.get, "thraxa_bad_vehicles")
+	if ok and type(saved) == "table" then
+		for _, v in saved :: any do
+			if type(v) == "string" then
+				Icons.badVehicles[v] = true
+			end
+		end
+	end
+end
 function Icons.closest_vehicle(x: number, y: number, z: number, r: number, model: string, flag: number): (boolean, any)
 	if S.clock < S.vlookPause then
 		return false, nil
+	end
+	if Icons.badVehicles[model] then
+		return true, nil
 	end
 	local ok, v = N("VEHICLE::GET_CLOSEST_VEHICLE", "v3,f32,u64,i32->h", x, y, z, r, model, flag)
 	if not ok then
 		S.vlookPause = S.clock + 30.0
 		S.vlookFaults += 1
-		dbg(string.format("vehicle lookup failed (%s): no vehicle lookups for 30 s", tostring(v)))
+		if not Icons.ourVehicles[model] then -- saved before anything else: the game may close any moment now
+			Icons.skip_vehicle(model, true)
+		end
+		local where = "?"
+		local okp, me = N("PLAYER::PLAYER_PED_ID", "->h")
+		if okp and me ~= nil then
+			local okc, px, py = N("ENTITY::GET_ENTITY_COORDS", "h,b->v3", me, true)
+			local okv, inside = N("PED::IS_PED_IN_ANY_VEHICLE", "h,b->b", me, false)
+			if okc and type(px) == "number" and type(py) == "number" then
+				where = string.format("%.0f m away, in a vehicle %s", math.sqrt((px - x) ^ 2 + (py - y) ^ 2), tostring(okv and inside))
+			end
+		end
+		dbg(string.format("vehicle lookup failed (%s): model %s flag 0x%X within %.0f m of %.0f,%.0f, you %s: no vehicle lookups for 30 s", tostring(v), model, flag, r, x, y, where))
 	end
 	return ok, v
 end
@@ -674,8 +705,9 @@ local function get_vehicle(key: string, model: string, x: number, y: number, z: 
 	slot.tries += 1
 	local claimed = claimed_set()
 	local flag = V_FLAGS[(slot.tries % #V_FLAGS) + 1]
-	-- Every other look asks for any model (0) and checks the model itself.
-	local want = if slot.tries % 2 == 0 then model else "0x0000000000000000"
+	-- After every flag failed for the model: any model (0) every other look, and the model is checked here.
+	-- Not sooner: such a look reads the seats of every vehicle near (see Icons.closest_vehicle).
+	local want = if slot.tries <= 2 * #V_FLAGS or slot.tries % 2 == 0 then model else "0x0000000000000000"
 	local ok, v = Icons.closest_vehicle(slot.x, slot.y, slot.z, 25.0, want, flag)
 	if not ok then
 		return nil
@@ -712,6 +744,7 @@ local MODEL_HELI = "0x964E35F77D2E6F77" -- vise-validate: model-hash buzzard (Ke
 local MODEL_RAIDER_CAR = "0xAFB9906D03F76A66" -- vise-validate: model-hash minivan (the Sojourn van; the whole raider team must fit)
 -- Vehicles this mod spawns: never given back to the game when a match ends.
 local OUR_VEHICLES: { [string]: boolean } = { [MODEL_POLICE_CAR] = true, [Icons.SUV] = true, [MODEL_HELI] = true, [MODEL_RAIDER_CAR] = true }
+Icons.ourVehicles = OUR_VEHICLES -- never put on the skip list: the match needs them
 
 local REL_COMPANION, REL_HATE, REL_NEUTRAL = 0, 5, 3
 
@@ -2508,12 +2541,12 @@ local function flag_scan_tick()
 	flagScan = nil
 	local h = fs.best
 	if h == nil then
-		S.roundTag = "No goods found within 2.5 m — stand right next to them and press 6 again"
+		S.roundTag = "No goods found within 2.5 m — stand right next to them and press {flag} again"
 		return
 	end
 	local okw, worn = N("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY", "h,h->b", h, player_ped() or "")
 	if okw and worn == true then
-		S.roundTag = "That's the bag you're wearing — stand next to the goods and press 6 again"
+		S.roundTag = "That's the bag you're wearing — stand next to the goods and press {flag} again"
 		return
 	end
 	local k = mm3(fs.bestName)
@@ -4029,7 +4062,7 @@ local function start_match()
 	if me ~= nil then
 		local x, y = coords(me)
 		if x ~= nil and dist2d(x, y, m.x, m.y) > 1200.0 then
-			S.roundTag = string.format("Go to %s (%.0f, %.0f) first, then press 7", Icons.build.place_name(), m.x, m.y)
+			S.roundTag = string.format("Go to %s (%.0f, %.0f) first, then press {start}", Icons.build.place_name(), m.x, m.y)
 			return
 		end
 	end
@@ -4095,7 +4128,7 @@ local function end_round(reason: string)
 	S.banked.P += confiscated
 	S.roundBanked.P = confiscated
 	S.roundTag = string.format(
-		"ROUND %d OVER (%s) — raiders took $%d, guards kept $%d, police seized $%d",
+		if Icons.set.police() then "ROUND %d OVER (%s) — raiders took $%d, guards kept $%d, police seized $%d" else "ROUND %d OVER (%s) — raiders took $%d, guards kept $%d",
 		S.round,
 		reason,
 		S.roundBanked[S.raiderTeam],
@@ -4155,7 +4188,9 @@ function Icons.first_hit(b: Bot, h: string, how: string)
 	elseif Icons.enemy_hit(b, h) then
 		S.firstHit = true
 		S.policeTimer = 0.0
-		S.roundTag = "FIRST HIT — police dispatch in 60 s"
+		if Icons.set.police() then
+			S.roundTag = string.format("FIRST HIT — police dispatch in %.0f s", CFG.POLICE_DELAY)
+		end
 		Icons.firstHitBy = string.format("%s %s%d", how, b.team, b.idx)
 		dbg("first hit: " .. Icons.firstHitBy)
 	end
@@ -4400,7 +4435,7 @@ local function status_tick(dt: number)
 		end
 	end
 	protect_empty_vehicles()
-	if S.firstHit and not S.dispatchStarted then
+	if S.firstHit and not S.dispatchStarted and Icons.set.police() then
 		S.policeTimer += dt
 		if S.policeTimer >= CFG.POLICE_DELAY then
 			S.dispatchStarted = true
@@ -4553,7 +4588,7 @@ local function round_tick(dt: number)
 				S.state = "match_end"
 				S.winner = winner_label()
 				S.roundTag = string.format(
-					"MATCH OVER — %s  (A $%d | B $%d | Police $%d)  7 = new match",
+					if Icons.set.police() then "MATCH OVER — %s  (A $%d | B $%d | Police $%d)  {start} = new match" else "MATCH OVER — %s  (A $%d | B $%d)  {start} = new match",
 					S.winner,
 					S.banked.A,
 					S.banked.B,
@@ -4576,6 +4611,10 @@ end
 
 vise.ui.on_hud(function()
 	pcall(Icons.x.wall_draw)
+	local okm, shown = pcall(Icons.menu.draw)
+	if okm and shown == true then
+		return
+	end
 	pcall(Icons.round.draw)
 	pcall(Icons.me.draw)
 	pcall(Icons.build.draw)
@@ -4587,7 +4626,7 @@ vise.ui.on_hud(function()
 		lines = {
 			Icons.x.title() :: string,
 			string.format(
-				"MARK: %s (raider %d | police %d | guard %d | heli %d | car %d | building corners %d | loot %d | roadblock %d | spikes %d | prepzone corners %d | %s) — 9 save here | 8 next kind (hold: build mode) | / undo (hold: clear) | ' pink wall %s",
+				"MARK: %s (raider %d | police %d | guard %d | heli %d | car %d | building corners %d | loot %d | roadblock %d | spikes %d | prepzone corners %d | %s) — {save} save here | {role} next kind (hold: build mode) | {undo} undo (hold: clear) | {wall} pink wall %s",
 				Icons.mark.ROLES[Icons.mark.role],
 				#marks.raider,
 				#marks.police,
@@ -4603,18 +4642,20 @@ vise.ui.on_hud(function()
 				if Icons.x.wallOff then "off" else "on"
 			),
 			if bldg_ready() then string.format("Building lock-in: ON (%d points, joined in the order you walked them)", #marks.building) else "Building lock-in: OFF — walk the outer walls and mark each corner in order",
-			"6 in a vehicle: remove that vehicle every round | 6 on foot next to goods: remove those goods every round",
+			"{flag} in a vehicle: remove that vehicle every round | {flag} on foot next to goods: remove those goods every round",
 			S.roundTag,
 		}
 	else
-		local police = if S.dispatchStarted
+		local cops = Icons.set.police()
+		local police = if not cops then "NO POLICE (5v5)"
+			elseif S.dispatchStarted
 			then "POLICE: on the way"
 			elseif S.firstHit then string.format("POLICE in %s", fmt_time(CFG.POLICE_DELAY - S.policeTimer))
 			else "POLICE: waiting for " .. (if Icons.x.prep.ALARM then "a first hit or a taken package" else "first hit")
 		lines = {
-			string.format("PROJECT THRAXA  Round %d/%d  [%s]  %s   (0 end round | hold: end match | ' pink wall)", S.round, CFG.ROUNDS, S.state, fmt_time(S.t_round)),
+			string.format("PROJECT THRAXA  Round %d/%d  [%s]  %s   ({stop} end round | hold: end match | {menu} menu)", S.round, CFG.ROUNDS, S.state, fmt_time(S.t_round)),
 			string.format(
-				"Guards(%s) alive %d | Raiders(%s) alive %d | Police alive %d",
+				if cops then "Guards(%s) alive %d | Raiders(%s) alive %d | Police alive %d" else "Guards(%s) alive %d | Raiders(%s) alive %d",
 				S.guardTeam,
 				S.cnt.g,
 				S.raiderTeam,
@@ -4627,7 +4668,7 @@ vise.ui.on_hud(function()
 				S.roundBanked[S.raiderTeam],
 				police
 			),
-			string.format("TOTAL  A $%d | B $%d | Police $%d", S.banked.A, S.banked.B, S.banked.P),
+			string.format(if cops then "TOTAL  A $%d | B $%d | Police $%d" else "TOTAL  A $%d | B $%d", S.banked.A, S.banked.B, S.banked.P),
 			if S.setupLeft > 0 then string.format(if #marks.prepzone >= 3 then "PREP %s — guards may use the whole pink zone | raiders wait outside it | roof closed" else "SETUP %s — guards fortify inside | raiders wait outside | roof closed", fmt_time(S.setupLeft + 0.99))
 				elseif S.raiderLock then "RAIDERS LOCKED IN THE BUILDING | roof closed until every guard is dead"
 				elseif S.guardsDead then "Building open — roof heli open to raiders, or escape 1 km by street"
@@ -4659,7 +4700,7 @@ vise.ui.on_hud(function()
 		end
 	end
 	for i, text in lines do
-		vise.ui.draw_text(335, 105 + (i - 1) * 22, text, 255, 255, 255, 255) -- beside the panel VODKA draws in the corner
+		vise.ui.draw_text(335, 105 + (i - 1) * 22, Icons.keys.text(text), 255, 255, 255, 255) -- beside the panel VODKA draws in the corner
 	end
 end)
 
@@ -4799,7 +4840,7 @@ vise.events.on("thraxa:goodslook", function(payload: any) -- only reads and logs
 end)
 
 Icons.gear.init({ N = N, player_ped = player_ped, dbg = dbg, me_bot = me_bot, bot_role = bot_role, side = function(): string
-	return Icons.x.side
+	return Icons.x.my_side()
 end })
 
 -- Side test (tools/side_test.sh): a match on the side named, or "stop". What you chose yourself stays.
@@ -4928,6 +4969,7 @@ Icons.build.init({
 })
 Icons.me.init(Icons.x.T)
 Icons.set.init(Icons.x.T)
+Icons.menu.init(Icons.x.T)
 Icons.round.init(Icons.x.T)
 
 local junkVeh: string? = nil
@@ -4954,6 +4996,8 @@ local hold7, hold7Done = 0.0, false
 local holdMinus = 0.0
 vise.on_tick(function(dt: number)
 	S.clock += dt
+	Icons.keys.tick(dt) -- before everything that asks for a hotkey
+	Icons.menu.tick(dt)
 	Icons.build.tick(dt) -- before the key handlers
 	if S.active and (S.state == "active" or S.state == "spawning") then
 		Icons.watch_shots()
@@ -4988,10 +5032,10 @@ vise.on_tick(function(dt: number)
 
 		sweep_helis() -- remove strays left by older versions
 	end
-	if vise.input.just_pressed(Icons.x.KEYS.wall) then -- ' : pink wall on/off. Never 186, 218 or 219 ([): The Contractor's helper takes a read of those as "hold the game's controls", and you can't leave a car
+	if Icons.keys.tap("wall") then -- pink wall on/off
 		Icons.x.wall_toggle()
 	end
-	if not Icons.build.is_open() and vise.input.just_pressed(Icons.x.KEYS.save) and not Icons.x.prep.takes_save() then -- save a spawn here
+	if not Icons.build.is_open() and Icons.keys.tap("save") and not Icons.x.prep.takes_save() then -- save a spawn here
 		Icons.mark.here()
 	end
 	if Icons.build.role_tapped() then -- next team to mark
@@ -4999,7 +5043,7 @@ vise.on_tick(function(dt: number)
 		S.roundTag = Icons.x.MARK_HELP[Icons.mark.ROLES[Icons.mark.role]] or "Marking spawns for: " .. Icons.mark.ROLES[Icons.mark.role]
 	end
 	-- undo: tap = take back the last mark of this kind, hold 2 s = clear them all
-	if vise.input.is_down(Icons.x.KEYS.undo) and not Icons.build.is_open() then
+	if Icons.keys.down("undo") and not Icons.build.is_open() then
 		holdMinus += dt
 		if holdMinus >= 2.0 and holdMinus - dt < 2.0 then
 			marks[Icons.mark.ROLES[Icons.mark.role]] = {}
@@ -5028,7 +5072,7 @@ vise.on_tick(function(dt: number)
 	Icons.x.goods_tick(N, player_ped, dbg)
 	Icons.x.count_tick(dt, Icons.x.T)
 	Icons.x.auto_tick(dt, Icons.x.T)
-	if vise.input.just_pressed(Icons.x.KEYS.flag) then -- remove the vehicle you're sitting in, every round from now on
+	if Icons.keys.tap("flag") then -- remove the vehicle you're sitting in, every round from now on
 		local v = player_vehicle()
 		if v ~= nil then
 			local okm, mv = N("ENTITY::GET_ENTITY_MODEL", "h->u64", v)
@@ -5056,19 +5100,19 @@ vise.on_tick(function(dt: number)
 		junkVeh = nil
 		remove_entity(v, false, true) -- flagged junk: never comes back
 	end
-	if vise.input.just_pressed(Icons.x.KEYS.hud) then
+	if Icons.keys.tap("hud") then
 		S.hudOn = not S.hudOn
 	end
-	if not Icons.build.is_open() and vise.input.just_pressed(Icons.x.KEYS.start) then
+	if not Icons.build.is_open() and Icons.keys.tap("start") then
 		local ok, why = Icons.build.ready()
 		if ok or S.active then
 			Icons.x.forced = false
 			start_match()
 		else
-			S.roundTag = "Can't start: " .. why[1] .. " (hold 8: build mode)"
+			S.roundTag = "Can't start: " .. why[1] .. " (hold {role}: build mode)"
 		end
 	end
-	if not S.active and vise.input.just_pressed(Icons.x.KEYS.side) then
+	if not S.active and Icons.keys.tap("side") then
 		Icons.x.side_next()
 	end
 	if S.active then
@@ -5076,15 +5120,15 @@ vise.on_tick(function(dt: number)
 	end
 	-- stop: tap = end this round | hold 2 s = end the whole match (bots, cars and loot removed,
 	-- the area's own people and cars given back to the game).
-	if S.active and vise.input.is_down(Icons.x.KEYS.stop) then
+	if S.active and Icons.keys.down("stop") then
 		hold7 += dt
 		if hold7 >= 2.0 and not hold7Done then
 			hold7Done = true
 			stop_match(true)
-			S.roundTag = "MATCH ENDED — press 7 to start a new one"
+			S.roundTag = "MATCH ENDED — press {start} to start a new one"
 			dbg("match ended by the player (hold 7)")
 		elseif not hold7Done then
-			S.roundTag = "Keep holding 0 to end the whole match..."
+			S.roundTag = "Keep holding {stop} to end the whole match..."
 		end
 	elseif hold7 > 0.0 then
 		if not hold7Done and S.active and S.state == "active" then

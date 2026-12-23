@@ -442,6 +442,48 @@ function L.event(what: string, T: any): string?
 		end
 	elseif what == "key entry" then -- the keys of prep and of F, pressed by the test
 		I.x.prep.fake.entry = true
+	elseif string.sub(what, 1, 5) == "play " then -- "play 11+32 28 0D": real key codes, one press after another
+		local groups = {}
+		for word in string.gmatch(string.sub(what, 6), "%S+") do
+			local g = {}
+			for c in string.gmatch(word, "%x+") do
+				table.insert(g, tonumber(c, 16) or 0)
+			end
+			table.insert(groups, g)
+		end
+		I.keys.play(groups)
+	elseif string.sub(what, 1, 5) == "look " then -- "look MODEL X Y Z": one vehicle model, in growing circles round a spot
+		local mdl, x, y, z = string.match(what, "^look (%S+) (%S+) (%S+) (%S+)$")
+		local a, b, c = tonumber(x), tonumber(y), tonumber(z)
+		if mdl ~= nil and a ~= nil and b ~= nil and c ~= nil then
+			for r = 10, 100, 10 do
+				T.dbg(string.format("LOOK %s within %d m", mdl, r))
+				local ok, v = I.closest_vehicle(a, b, c, r, mdl, 0x2)
+				if not ok then
+					break
+				end
+				if T.valid(v) then
+					local vx, vy, vz = T.coords(v)
+					T.dbg(string.format("LOOK found at %.1f,%.1f,%.1f", vx or 0.0, vy or 0.0, vz or 0.0))
+					break
+				end
+			end
+		end
+	elseif what == "skiptest" then -- a lookup that fails before it reaches the game: its model must be saved and skipped
+		local S, name = T.S, "thraxa-test"
+		local pause, faults = S.vlookPause, S.vlookFaults
+		S.vlookPause = 0.0
+		local ok1 = I.closest_vehicle(0.0, 0.0, 0.0, 1.0, name, 0x2)
+		local paused = S.vlookPause > S.clock
+		local okg, saved = pcall(vise.storage.get, "thraxa_bad_vehicles")
+		local kept = okg and type(saved) == "table" and table.find(saved :: any, name) ~= nil
+		S.vlookPause = 0.0
+		local ok2, v2 = I.closest_vehicle(0.0, 0.0, 0.0, 1.0, name, 0x2)
+		I.skip_vehicle(name, false)
+		S.vlookPause, S.vlookFaults = pause, faults
+		T.dbg(string.format("SKIPTEST failed=%s paused=%s saved=%s skipped after=%s", tostring(not ok1), tostring(paused), tostring(kept), tostring(ok2 and v2 == nil)))
+	elseif what == "menu" then
+		T.dbg("MENU: " .. I.menu.words())
 	elseif what == "key place" then
 		I.x.prep.fake.place = true
 	elseif what == "key f" or what == "key f-up" then
@@ -492,7 +534,7 @@ function L.event(what: string, T: any): string?
 		T.dbg(string.format("BOMBS: %s", if ok2 then tostring(n) else "?"))
 	elseif what == "checks" then -- every file's own checks: no world, no save touched
 		local good, bad = 0, 0
-		for name, M in { build = I.build, prep = I.x.prep, round = I.round, settings = I.set, me = I.me, down = I.x.down, gear = I.gear } :: { [string]: any } do
+		for name, M in { build = I.build, prep = I.x.prep, round = I.round, settings = I.set, me = I.me, down = I.x.down, gear = I.gear, keys = I.keys } :: { [string]: any } do
 			local ok, list = pcall(M.test)
 			if not ok or type(list) ~= "table" then
 				bad += 1

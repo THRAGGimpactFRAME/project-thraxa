@@ -24,7 +24,8 @@ A 5v5v5 competitive heist mode for GTA VI, built on the VISE Luau runtime (Vodka
 - Prep: raiders pick which marked spot to start from, guards put down up to three barricades
 - Build mode: set up a match anywhere on the map, step by step, and keep several setups
 - Report after every round (money, kills, bags, best player, who won and why) and records per setup
-- Match settings in the VISE menu: round time, police delay, rounds, pot, practice without enemies or with bots that don't shoot, time of day, weather, guns per side, and switches for most features
+- Its own menu (Ctrl+2) to make a custom match: your side, police on (5v5v5) or off (5v5, guards against raiders only), rounds, round time, police delay, pot, practice without enemies or with bots that don't shoot, time of day, weather, guns per side, and switches for most features. The VISE menu (Insert) shows the same
+- Hotkeys of one key or two keys together, changed in that menu
 - Special gear for bots: 2 guards get a demo pack (molotov, grenade, C4) and 1 officer a flashbang
 - The roof is closed to everyone until all guards are dead, then only raiders may go up
 - 3 raider getaway vans (Sojourn, room for the whole team), one at each marked car spot, every round, standing level on their wheels; the vans and the helicopter can't be damaged until a raider sits in them (the heli, getaway and police cars are made once and reused every round)
@@ -47,20 +48,21 @@ To remove it, delete those files. Nothing in the game files is modified.
 |---|---|
 | F (hold 5 s) | Next to a knocked-down teammate: get them back up. Triangle / Y on a controller |
 | F (hold 3 s) | As police, next to a knocked-down guard or raider: arrest them |
-| T | Before a match: choose your side (raider, guard or police). In prep as a raider: start from another spot. After you die: watch the next teammate |
-| Insert | VISE menu, with the match settings |
-| 7 | Start / restart a match |
-| 0 | Tap: end the current round. Hold 2 s: end the match |
+| Ctrl+3 | Before a match: choose your side (raider, guard or police). In prep as a raider: start from another spot. After you die: watch the next teammate |
+| Ctrl+2 | The Thraxa menu: custom match, hotkeys, guns. Arrows move and change, Enter changes, Backspace closes |
+| Insert | VISE menu: the same settings and hotkeys with the mouse |
+| Ctrl+7 | Start / restart a match |
+| Ctrl+0 | Tap: end the current round. Hold 2 s: end the match |
 | Delete | Show / hide the text on screen |
 | ' | Pink wall on/off (the zones still work) |
-| 9 | Mark a spot (spawns, loot, up to 3 car spots). Building and prep zone: aim at a corner first. Road block and spike trap (up to 2 each): stand in the middle of the road, face along it |
-| 9 in prep, as a guard | Put down a barricade |
-| 8 | Tap: next kind of mark. Hold: build mode (0 next step, 7 back, 9 mark, / undo, 8 close) |
+| Ctrl+9 | Mark a spot (spawns, loot, up to 3 car spots). Building and prep zone: aim at a corner first. Road block and spike trap (up to 2 each): stand in the middle of the road, face along it |
+| Ctrl+9 in prep, as a guard | Put down a barricade |
+| Ctrl+8 | Tap: next kind of mark. Hold: build mode (Ctrl+0 next step, Ctrl+7 back, Ctrl+9 mark, / undo, Ctrl+8 close) |
 | / | Tap: take back the last mark. Hold 2 s: clear all marks of this kind |
-| 6 | Remove the vehicle you sit in, or the goods next to you, every round |
+| Ctrl+6 | Remove the vehicle you sit in, or the goods next to you, every round |
 | Y (hold) + shoot | Building or prep zone: the spot you shoot is the next corner (one per trigger pull) |
 
-All keys but F are in one table, `X.KEYS` in `scripts/lib/thraxa_zones.luau`.
+These are the defaults. Change any of them in the menu under Hotkeys: pick one, press Enter, then press one key or hold two. A hotkey another one already has is swapped, and a key that the game or a known mod also uses is shown in orange. Ctrl+1, Ctrl+4 and Ctrl+5 are left out because Kerosene can have hotkeys on 1, 4 and 5, and its hotkeys also run while Ctrl is held. The list of defaults is in `scripts/lib/thraxa_keys.luau`.
 
 Mods that also use F or Triangle on bodies (for example The Contractor's "Take Disguise") get in the way of reviving; switch that part off.
 
@@ -71,7 +73,7 @@ Mods that also use F or Triangle on bodies (for example The Contractor's "Take D
 
 **Closed floor zones** (`floor1` to `floor3`): stand on the floor you want to close and mark at least 3 corners; the zone covers only the floor you stood on.
 
-**Marking the building** (the prep zone works the same way: pick "prepzone"): pick "building" with 8. Corners join in order, A→B→C→…→back to A, drawn as lines in the world and as dots on the map. Add a corner by holding Y and shooting it (the crosshair spot is the corner; one per trigger pull; no wanted level), by aiming at it and pressing 9, or by putting a waypoint on the map: each waypoint becomes the next corner and is cleared for the next one.
+**Marking the building** (the prep zone works the same way: pick "prepzone"): pick "building" with Ctrl+8. Corners join in order, A→B→C→…→back to A, drawn as lines in the world and as dots on the map. Add a corner by holding Y and shooting it (the crosshair spot is the corner; one per trigger pull; no wanted level), by aiming at it and pressing Ctrl+9, or by putting a waypoint on the map: each waypoint becomes the next corner and is cleared for the next one.
 
 ## Contributing
 Help is welcome, especially:

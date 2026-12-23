@@ -459,8 +459,14 @@ local function poll(T: any)
 	end
 end
 
+local keyName = "F" -- the hotkey, as the prompt shows it
 local function pressed(T: any): boolean
-	return D.fake or vise.input.is_down("F") or T.ask("PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, D.CONTROL) == true
+	local keys = T.Icons.keys
+	keyName = keys.name("revive")
+	if D.fake or keys.down("revive") then
+		return true
+	end
+	return keyName == "F" and T.ask("PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, D.CONTROL) == true
 end
 
 local function draw(b: any, part: number, left: number, kind: string)
@@ -476,7 +482,7 @@ local function draw(b: any, part: number, left: number, kind: string)
 	if part > 0 then
 		ui.draw_rect(x + 12 * k, y + 34 * k, (bw - 24 * k) * part, 8 * k, 1.0, 0.8, 0.1, 1, 2 * k)
 	end
-	local what = if kind == "arrest" then "Hold F: arrest" else "Hold F: revive teammate"
+	local what = "Hold " .. keyName .. (if kind == "arrest" then ": arrest" else ": revive teammate")
 	ui.draw_text(x + 14 * k, y + 8 * k, string.format("%s %s  (%d s left)", what, name(b), math.max(math.ceil(left), 0)), 255, 255, 255, 255)
 end
 

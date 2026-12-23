@@ -177,7 +177,7 @@ function M.alarm(b: any)
 	end
 	S.firstHit = true
 	S.policeTimer = 0.0
-	S.roundTag = "LOOT ALARM — police dispatch in 60 s"
+	S.roundTag = string.format("LOOT ALARM — police dispatch in %.0f s", T.CFG.POLICE_DELAY)
 	T.Icons.firstHitBy = string.format("alarm %s%d", b.team, b.idx)
 	alarmUntil = clock() + 5.0
 	pcall(vise.subtitle.show, "Loot alarm: the police are called", 4000)
@@ -636,10 +636,10 @@ function M.tick(_dt: number)
 		T.N("PLAYER::DISABLE_PLAYER_FIRING", "u64,b->", 0, true)
 	end
 	local me = T.player_ped()
-	local keys = T.Icons.x.KEYS
+	local keys = T.Icons.keys
 	local b = may_pick()
 	if b ~= nil and me ~= nil then
-		if (M.fake.entry or vise.input.just_pressed(keys.side)) and clock() - entryT > 0.5 then
+		if (M.fake.entry or keys.tap("side")) and clock() - entryT > 0.5 then
 			M.fake.entry = false
 			entryT = clock()
 			pick_next(b, me)
@@ -651,7 +651,7 @@ function M.tick(_dt: number)
 	if S.setupLeft > 0 then
 		model_ready()
 		local mine = M.takes_save()
-		if mine and me ~= nil and (M.fake.place or vise.input.just_pressed(keys.save)) then
+		if mine and me ~= nil and (M.fake.place or keys.tap("save")) then
 			M.fake.place = false
 			player_place(me)
 		end
@@ -693,10 +693,10 @@ function M.draw() -- from the screen callback only
 	local b = T.me_bot()
 	if may_pick() ~= nil then
 		local list = T.marks.raider
-		box(string.format("ENTRY %d of %d  —  T: start somewhere else", entry or ((b.idx - 1) % #list) + 1, #list), w / 2, h * 0.28, k, 255, 255, 255)
+		box(string.format("ENTRY %d of %d  —  %s: start somewhere else", entry or ((b.idx - 1) % #list) + 1, #list, T.Icons.keys.name("side")), w / 2, h * 0.28, k, 255, 255, 255)
 	elseif M.takes_save() then
 		local left = M.MAX - count()
-		box(if left > 0 then string.format("BARRICADES: %d left  —  9 puts one in front of you", left) else "BARRICADES: all placed", w / 2, h * 0.28, k, 255, 255, 255)
+		box(if left > 0 then string.format("BARRICADES: %d left  —  %s puts one in front of you", left, T.Icons.keys.name("save")) else "BARRICADES: all placed", w / 2, h * 0.28, k, 255, 255, 255)
 	end
 	if note ~= "" and clock() < noteUntil then
 		box(note, w / 2, h * 0.33, k, 255, 210, 40)

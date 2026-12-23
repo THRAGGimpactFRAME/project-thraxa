@@ -1,5 +1,5 @@
 --!strict
--- Match settings: one menu in the VISE menu (Insert). Lives in scripts\lib\.
+-- Match settings, for the menu on screen (thraxa_menu.luau) and the VISE menu (Insert). Lives in scripts\lib\.
 -- Values are kept in vise.storage and take effect at the next match start. M.get(key) gives the value
 -- in force (during a match: the one it started with).
 -- Menu calls as in VISE's examples (scripts\examples\world_director.luau, vehicle_telemetry.luau):
@@ -55,6 +55,7 @@ local NUMBERS: { [string]: { number } } = {
 	weather = { 0, 0, 8 },
 }
 local BOOLS: { [string]: boolean } = {
+	police = true, -- false: guards against raiders only, 5v5
 	markers = true, -- enemies marked through walls (the script's testing view)
 	loot_alarm = true,
 	barricades = true,
@@ -108,6 +109,17 @@ function M.get(key: string): any
 		return M.default(key)
 	end
 	return v
+end
+
+-- What the next match will have.
+function M.want(key: string): any
+	local v = stored[key]
+	return if v == nil then M.default(key) else v
+end
+
+-- Police in the match that runs (or, before one, in the next).
+function M.police(): boolean
+	return M.get("police") ~= false
 end
 
 function M.set(key: string, v: any) -- takes effect at the next match start
@@ -188,9 +200,16 @@ function M.match_start()
 		local prep: any = T.Icons.x.prep -- thraxa_prep.luau: loot alarm and barricades
 		if prep ~= nil then
 			base.alarm, base.prepMax = prep.ALARM, prep.MAX
-			prep.ALARM = v.loot_alarm
+			prep.ALARM = v.loot_alarm and v.police
 			if not v.barricades then
 				prep.MAX = 0
+			end
+		end
+	end
+	if not v.police then
+		for i = #T.S.bots, 1, -1 do
+			if T.S.bots[i].team == "P" then
+				table.remove(T.S.bots, i)
 			end
 		end
 	end
@@ -295,72 +314,121 @@ end
 function M.draw() end
 
 -- ---- the menu ---------------------------------------------------------------------------------
-local function slider(ui: any, label: string, key: string)
-	local n = NUMBERS[key]
-	local v, changed = ui.slider_int(label, stored[key] or n[1], n[2], n[3])
-	if changed then
-		M.set(key, v)
+type Item = { key: string, label: string, help: string?, names: ((number) -> string)?, unit: string?, by: number?, on: string?, off: string? }
+M.ROWS = {
+	{ key = "police", label = "Police", on = "ON  (5v5v5)", off = "OFF  (5v5 only)", help = "Off: only guards against raiders. No police, no road blocks, nothing is seized." },
+	{ key = "rounds", label = "Rounds", help = "The teams swap sides after each one." },
+	{ key = "round_time", label = "Round time", unit = "min" },
+	{ key = "police_delay", label = "Police come after", unit = "s", by = 10, help = "Counted from the first hit or the loot alarm." },
+	{ key = "pot", label = "Goods in the building", unit = "000 $", by = 20 },
+	{ key = "loot_alarm", label = "Loot alarm calls the police", help = "The first package taken starts the police clock too." },
+	{ key = "barricades", label = "Barricades" },
+	{ key = "knockdown_me", label = "You can be knocked down", help = "Off: a deadly hit kills you at once." },
+	{ key = "spectate", label = "Watch a teammate after you die" },
+	{ key = "markers", label = "Enemies marked through walls", help = "For testing alone. Turn it off for a fair match." },
+	{ key = "practice", label = "Practice", names = function(v: number): string
+		return M.PRACTICE[v]
+	end },
+	{ key = "time", label = "Time of day", names = function(v: number): string
+		return M.TIMES[v]
+	end },
+	{ key = "weather", label = "Weather", names = function(v: number): string
+		return M.WEATHERS[v]
+	end },
+} :: { Item }
+M.GUN_ROWS = { { key = "my_guns", label = "Use these guns yourself", help = "Only guns you carry: nothing is added to or removed from your bag." } } :: { Item }
+for _, role in ROLES do
+	local cap = string.upper(string.sub(role, 1, 1)) .. string.sub(role, 2)
+	table.insert(M.GUN_ROWS, { key = "gun_" .. role, label = cap .. " gun", names = function(v: number): string
+		return if v == 0 then "default" else PRIMARY[role][v].name
+	end })
+	table.insert(M.GUN_ROWS, { key = "pistol_" .. role, label = cap .. " pistol", names = function(v: number): string
+		return if v == 0 then "default" else PISTOLS[v].name
+	end })
+end
+
+function M.show(r: Item): string
+	local v = M.want(r.key)
+	if (r.key == "police_delay" or r.key == "loot_alarm") and not M.want("police") then
+		return "-  (no police)"
+	end
+	if type(v) == "boolean" then
+		return if v then r.on or "ON" else r.off or "OFF"
+	end
+	if r.names ~= nil then
+		return r.names(v)
+	end
+	return if r.key == "pot" then string.format("$%d,000", v) elseif r.unit ~= nil then string.format("%d %s", v, r.unit) else tostring(v)
+end
+
+-- One step to the left (-1) or right (1). Lists go round, numbers stop at their ends.
+function M.step(r: Item, dir: number)
+	local v, n = M.want(r.key), NUMBERS[r.key]
+	if n == nil then
+		M.set(r.key, not v)
+	elseif r.names ~= nil then
+		M.set(r.key, (v - n[2] + dir) % (n[3] - n[2] + 1) + n[2])
+	else
+		M.set(r.key, v + dir * (r.by or 1))
 	end
 end
 
-local function check(ui: any, label: string, key: string)
-	local was = stored[key]
-	if was == nil then
-		was = BOOLS[key]
-	end
-	local v, changed = ui.checkbox(label, was)
-	if changed then
-		M.set(key, v)
+function M.reset()
+	for k, d in defaults() do
+		M.set(k, d)
 	end
 end
 
-local function cycle(ui: any, label: string, key: string, names: (number) -> string)
-	local n = NUMBERS[key]
-	local v = stored[key] or n[1]
-	if ui.button(label .. ": " .. names(v) .. "##" .. key) then
-		M.set(key, if v >= n[3] then n[2] else v + 1)
+local function item(ui: any, r: Item)
+	local n = NUMBERS[r.key]
+	if n == nil then
+		local v, changed = ui.checkbox(r.label .. (if r.off ~= nil then "  -  " .. M.show(r) else "") .. "##" .. r.key, M.want(r.key))
+		if changed then
+			M.set(r.key, v)
+		end
+	elseif r.names ~= nil then
+		if ui.button(r.label .. ": " .. M.show(r) .. "##" .. r.key) then
+			M.step(r, 1)
+		end
+	else
+		local v, changed = ui.slider_int(r.label .. (if r.key == "pot" then " ($1000)" elseif r.unit ~= nil then " (" .. r.unit .. ")" else ""), M.want(r.key), n[2], n[3])
+		if changed then
+			M.set(r.key, v)
+		end
 	end
 end
 
 local function body()
 	local ui: any = vise.ui
-	ui.text("Changes count from the next match start (7).")
+	ui.text(T.Icons.keys.text("The same menu without the mouse: {menu}"))
+	ui.text("Changes count from the next match start.")
 	ui.separator()
-	slider(ui, "Round time (min)", "round_time")
-	slider(ui, "Police delay (s)", "police_delay")
-	slider(ui, "Rounds", "rounds")
-	slider(ui, "Pot ($1000)", "pot")
-	check(ui, "Enemy markers through walls", "markers")
-	cycle(ui, "Practice", "practice", function(v)
-		return M.PRACTICE[v]
-	end)
-	cycle(ui, "Time of day", "time", function(v)
-		return M.TIMES[v]
-	end)
-	cycle(ui, "Weather", "weather", function(v)
-		return M.WEATHERS[v]
-	end)
-	ui.separator()
-	check(ui, "Loot alarm calls the police", "loot_alarm")
-	check(ui, "Barricades", "barricades")
-	check(ui, "You can be knocked down", "knockdown_me")
-	check(ui, "Watch a teammate after you die (T: next)", "spectate")
+	for _, r in M.ROWS do
+		item(ui, r)
+	end
 	ui.separator()
 	ui.text("Guns per side (click for the next one)")
-	check(ui, "Use them yourself (only guns you carry)", "my_guns")
-	for _, role in ROLES do
-		cycle(ui, role .. " gun", "gun_" .. role, function(v)
-			return if v == 0 then "default" else PRIMARY[role][v].name
-		end)
-		cycle(ui, role .. " pistol", "pistol_" .. role, function(v)
-			return if v == 0 then "default" else PISTOLS[v].name
-		end)
+	for _, r in M.GUN_ROWS do
+		item(ui, r)
 	end
 	ui.separator()
 	if ui.button("All back to default") then
-		for k, d in defaults() do
-			M.set(k, d)
+		M.reset()
+	end
+end
+
+local function keys_body()
+	local ui: any = vise.ui
+	local K = T.Icons.keys
+	ui.text("Click one, then press one key or hold two. Backspace: keep it.")
+	for _, a in K.ACTIONS do
+		if ui.button(a.label .. ":  " .. (if K.capturing() == a.id then K.capture_text() else K.name(a.id)) .. "##key_" .. a.id) then
+			K.capture(a.id)
 		end
+	end
+	ui.text(K.note)
+	if ui.button("All hotkeys back to default") then
+		K.defaults()
 	end
 end
 
@@ -390,6 +458,7 @@ function M.init(t: any)
 	if not registered then
 		registered = pcall(ui.on_menu, function()
 			ui.window("PROJECT THRAXA - match settings", body, { x = 360, y = 180, w = 430, h = 660 })
+			ui.window("PROJECT THRAXA - hotkeys", keys_body, { x = 800, y = 180, w = 430, h = 460 })
 		end)
 	end
 end
@@ -415,6 +484,12 @@ function M.test(): { { ok: boolean, text: string } }
 	eq(M.clean("pot", "x"), M.default("pot"), "bad type gives the default")
 	eq(M.clean("markers", 1), M.default("markers"), "bad boolean gives the default")
 	eq(M.clean("nothing", 5), nil, "unknown key refused")
+	eq(M.default("police"), true, "police are on by default")
+	for _, list in { M.ROWS, M.GUN_ROWS } do
+		for _, r in list do
+			eq(M.default(r.key) ~= nil and type(M.show(r)), "string", "the menu can show " .. r.key)
+		end
+	end
 	return out
 end
 

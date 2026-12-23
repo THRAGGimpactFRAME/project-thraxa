@@ -651,19 +651,7 @@ function X.f_watch(S: any, may: boolean, up: number)
 	end
 end
 
--- ---- Keys: none of them is used by the game (VODKA), Kerosene, The Contractor, ViceHook, ReShade or the
--- frame generation menu. Only codes named in contractor_keys.luau; never 186, 218 or 219. ----
-X.KEYS = {
-	start = 0x37, -- 7: start a match (Page Up and Page Down change the station of Custom Radio)
-	stop = 0x30, -- 0: end the round, held 2 s the match
-	side = 0x54, -- T: choose your side
-	hud = 0x2E, -- Delete: hide the text
-	wall = 0xDE, -- ': pink wall
-	save = 0x39, -- 9: save a mark here (M opens the game's map)
-	role = 0x38, -- 8: the next kind of mark (Z opens the phone)
-	undo = 0xBF, -- /: take back the last mark, held 2 s all of that kind
-	flag = 0x36, -- 6: remove this vehicle or these goods every round
-}
+-- Hotkeys: thraxa_keys.luau (Icons.keys). A text names one as {save}; what draws it calls Icons.keys.text.
 -- ---- Your side: guard, raider or police, chosen before a match (guards and raiders still swap every round) ----
 X.lootBlips = {} :: { [any]: number } -- loot spot -> its marker
 X.SIDES = { "raider", "guard", "police" }
@@ -676,15 +664,19 @@ do
 		X.side = kept
 	end
 end
-function X.side_next()
-	X.side = X.SIDES[(table.find(X.SIDES, X.side) or 1) % #X.SIDES + 1]
+function X.my_side(): string -- without police in the match, police players are raiders
+	return if X.side == "police" and X.T ~= nil and X.T.Icons.set.want("police") == false then "raider" else X.side
+end
+function X.side_next(dir: number?)
+	local n = if X.T ~= nil and X.T.Icons.set.want("police") == false then 2 else #X.SIDES
+	X.side = X.SIDES[((table.find(X.SIDES, X.my_side()) or 1) - 1 + (dir or 1)) % n + 1]
 	pcall(vise.storage.set, "thraxa_side", X.side)
 end
 function X.title(): string
-	return string.format("PROJECT THRAXA — YOUR SIDE: %s (T changes it) | 7 start | 0 end round (hold: end match) | DELETE hide this", string.upper(X.side))
+	return string.format("PROJECT THRAXA — {menu} menu | YOUR SIDE: %s ({side} changes it) | {start} start | {stop} end round (hold: end match) | {hud} hide this", string.upper(X.my_side()))
 end
 function X.is_you(team: string, i: number): boolean
-	local seat = X.SEAT[if X.forced or X.T.S.lootTest then "raider" else X.side]
+	local seat = X.SEAT[if X.forced or X.T.S.lootTest then "raider" else X.my_side()]
 	return seat[1] == team and seat[2] == i
 end
 -- As police you wait outside until the call comes, then you sit in your own police car, far out.
@@ -2350,6 +2342,9 @@ function X.init(T: any)
 	end
 
 	function X.blocks_tick()
+		if not Icons.set.police() then -- guards against raiders only: no police cars on the roads either
+			return
+		end
 		for i, p in marks.roadblock do
 			local hd = p.h or 0.0
 			local rx, ry = math.cos(hd), math.sin(hd) -- across the road
@@ -2393,13 +2388,13 @@ function X.init(T: any)
 
 	-- What to do for each kind of mark (shown when 0 switches to it).
 	X.MARK_HELP = {
-		building = "Marking the building: hold Y and shoot a corner, aim + 9, or put a waypoint on the map (each = the next corner). / takes back the last",
-		prepzone = "Marking the PREP ZONE (where guards may go during the 30 s prep): corners one after another, as for the building (aim + 9, hold Y and shoot, or a map waypoint)",
-		floor1 = "Marking CLOSED FLOOR ZONE 1: stand on that floor and mark corners (aim + 9, or hold Y and shoot). Nobody may enter it on this floor; other floors stay open",
-		floor2 = "Marking CLOSED FLOOR ZONE 2: stand on that floor and mark corners (aim + 9, or hold Y and shoot)",
-		floor3 = "Marking CLOSED FLOOR ZONE 3: stand on that floor and mark corners (aim + 9, or hold Y and shoot)",
-		roadblock = "Marking a ROAD BLOCK: stand in the middle of the road, face along it, press 9 (two police SUVs nose to nose across it)",
-		spikes = "Marking a SPIKE TRAP: stand in the middle of the road, face along it, press 9 (a spike strip across it, a police car beside it)",
+		building = "Marking the building: hold {shot} and shoot a corner, aim + {save}, or put a waypoint on the map (each = the next corner). {undo} takes back the last",
+		prepzone = "Marking the PREP ZONE (where guards may go during the 30 s prep): corners one after another, as for the building (aim + {save}, hold {shot} and shoot, or a map waypoint)",
+		floor1 = "Marking CLOSED FLOOR ZONE 1: stand on that floor and mark corners (aim + {save}, or hold {shot} and shoot). Nobody may enter it on this floor; other floors stay open",
+		floor2 = "Marking CLOSED FLOOR ZONE 2: stand on that floor and mark corners (aim + {save}, or hold {shot} and shoot)",
+		floor3 = "Marking CLOSED FLOOR ZONE 3: stand on that floor and mark corners (aim + {save}, or hold {shot} and shoot)",
+		roadblock = "Marking a ROAD BLOCK: stand in the middle of the road, face along it, press {save} (two police SUVs nose to nose across it)",
+		spikes = "Marking a SPIKE TRAP: stand in the middle of the road, face along it, press {save} (a spike strip across it, a police car beside it)",
 	} :: { [string]: string }
 
 	-- The "cars" test: photos of police cars to choose from, one after another on the road (no match).

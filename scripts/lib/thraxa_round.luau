@@ -351,10 +351,11 @@ local function finish_round()
 			out += b.bags
 		end
 	end
+	local cops = T.Icons.set.police()
 	local lines = {
 		M.why(reason, raid, police),
-		string.format("Raiders took %s | guards kept %s | police seized %s", money(raid), money(guard), money(police)),
-		string.format("Kills: raiders %d | guards %d | police %d", cur.kills.raider, cur.kills.guard, cur.kills.police),
+		string.format(if cops then "Raiders took %s | guards kept %s | police seized %s" else "Raiders took %s | guards kept %s", money(raid), money(guard), money(police)),
+		string.format(if cops then "Kills: raiders %d | guards %d | police %d" else "Kills: raiders %d | guards %d", cur.kills.raider, cur.kills.guard, cur.kills.police),
 		string.format("Bags filled %d | bags got out %d", S.bagsOut, out),
 		"Best: " .. best_of(cur.tally),
 		your_line(cur.tally),
@@ -379,7 +380,7 @@ local function finish_match()
 	local S = T.S
 	matchDone = true
 	local lines = {
-		string.format("Team A %s | Team B %s | Police %s", money(S.banked.A), money(S.banked.B), money(S.banked.P)),
+		string.format(if T.Icons.set.police() then "Team A %s | Team B %s | Police %s" else "Team A %s | Team B %s", money(S.banked.A), money(S.banked.B), money(S.banked.P)),
 		"Best of the match: " .. best_of(match),
 		your_line(match),
 	}
@@ -393,7 +394,7 @@ local function finish_match()
 		end
 		table.insert(lines, string.format("%s matches won: A %d | B %d | Police %d", name, r.matches.A, r.matches.B, r.matches.P))
 	end
-	table.insert(lines, "7 = new match")
+	table.insert(lines, T.Icons.keys.name("start") .. " = new match")
 	M.card = { title = "MATCH OVER - " .. S.winner, lines = lines, untilT = S.clock + MATCH_CARD_TIME }
 end
 
@@ -512,7 +513,7 @@ local function watch_tick()
 	end
 	local list = mates(me)
 	local at = table.find(list, spec.target)
-	local pressed = vise.input.just_pressed(T.Icons.x.KEYS.side) -- T has no other job during a match
+	local pressed = T.Icons.keys.tap("side") -- it has no other job during a match
 	if pressed and spec.off then
 		spec.off = false
 	elseif pressed and at ~= nil then
@@ -653,7 +654,7 @@ function M.draw() -- from the screen callback only
 	if spec.cam ~= nil and spec.target ~= nil then
 		local x, y = w / 2 - 170 * k, h * 0.88
 		ui.draw_rect(x, y, 340 * k, 34 * k, 0.03, 0.04, 0.05, 0.85, 6 * k)
-		ui.draw_text(x + 14 * k, y + 9 * k, "WATCHING " .. name_of(spec.target) .. "   (T: next)", 255, 255, 255, 255)
+		ui.draw_text(x + 14 * k, y + 9 * k, "WATCHING " .. name_of(spec.target) .. "   (" .. T.Icons.keys.name("side") .. ": next)", 255, 255, 255, 255)
 	end
 end
 

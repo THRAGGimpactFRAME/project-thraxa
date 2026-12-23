@@ -120,10 +120,10 @@ function M.init(T: any)
 		if S.clock < sh.calm then
 			pcall(N, "PLAYER::CLEAR_PLAYER_WANTED_LEVEL", "h->", me)
 		end
-		local yDown = S.clock < sh.fakeUntil or vise.input.is_down("Y")
+		local yDown = S.clock < sh.fakeUntil or Icons.keys.down("shot")
 		if yDown and not sh.yWas and not Icons.x.OUTLINE[MARK_ROLES[M.role]] then
 			M.role = table.find(MARK_ROLES, "building") or M.role
-			S.roundTag = "Building marking: hold Y and shoot a corner (each shot = the next corner). / takes back the last"
+			S.roundTag = "Building marking: hold {shot} and shoot a corner (each shot = the next corner). {undo} takes back the last"
 		end
 		sh.yWas = yDown
 		local fired = yDown and (sh.fakeShot or ask("PED::IS_PED_SHOOTING", "h->b", me)
