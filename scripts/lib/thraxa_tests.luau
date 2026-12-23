@@ -199,6 +199,7 @@ function M.init(T: any)
 		elseif st.step == 1 then
 			if st.t > 3.0 and st.mark then -- marking test: a map waypoint becomes the next building corner
 				st.savedB = table.clone(marks.building)
+				marks.building = Icons.mark.to_lines(marks.building) -- what the first new point turns old corners into
 				st.markN = #marks.building
 				st.role0 = Mark.role
 				for i, r in MARK_ROLES do
@@ -216,10 +217,18 @@ function M.init(T: any)
 					x0, y0, x1, y1, z = math.min(x0, p.x), math.min(y0, p.y), math.max(x1, p.x), math.max(y1, p.y), p.z
 				end
 				x0, y0, x1, y1 = x0 - 10, y0 - 10, x1 + 10, y1 + 10
-				Icons.x.tt = { rb = marks.roadblock, sp = marks.spikes, pz = marks.prepzone, x0 = x0, y0 = y0, x1 = x1, y1 = y1, z = z }
+				Icons.x.tt = { rb = marks.roadblock, sp = marks.spikes, pz = marks.prepzone, bd = marks.building, x0 = x0, y0 = y0, x1 = x1, y1 = y1, z = z }
 				marks.roadblock = { { x = -6450.0, y = 3949.0, z = 17.0, h = math.pi / 2 } }
 				marks.spikes = { { x = -6560.0, y = 3947.0, z = 11.0, h = math.pi / 2 } }
-				marks.prepzone = { { x = x0, y = y0, z = z }, { x = x1, y = y0, z = z }, { x = x1, y = y1, z = z }, { x = x0, y = y1, z = z } }
+				-- loose lines, out of order, 2 m open at every corner; the building's own corners as loose lines too
+				local L = Icons.mark.LINE
+				marks.prepzone = {
+					{ x = x0 + 2, y = y0, z = z, h = L }, { x = x1 - 2, y = y0, z = z, h = L },
+					{ x = x1 - 2, y = y1, z = z, h = L }, { x = x0 + 2, y = y1, z = z, h = L },
+					{ x = x0, y = y0 + 2, z = z, h = L }, { x = x0, y = y1 - 2, z = z, h = L },
+					{ x = x1, y = y1 - 2, z = z, h = L }, { x = x1, y = y0 + 2, z = z, h = L },
+				}
+				marks.building = Icons.mark.to_lines(marks.building)
 				start_match()
 				st.step, st.t = 100, 0.0
 			elseif st.t > 3.0 then
@@ -306,7 +315,7 @@ function M.init(T: any)
 				marks.building = st.savedB
 				save_marks()
 				Mark.role = st.role0
-				st_log(#marks.building == st.markN, string.format("your building corners restored (%d)", #marks.building))
+				st_log(marks.building == st.savedB, string.format("your building corners restored (%d)", #marks.building))
 				st.step, st.t = 9, 0.0
 			end
 		elseif st.step == 2 then -- wait for the round to go live

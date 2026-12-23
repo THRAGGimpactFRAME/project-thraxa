@@ -278,7 +278,7 @@ function M.why(reason: string, raid: number, police: number): string
 		elseif reason == "forced" then "The round was ended by hand"
 		else "The round is over"
 	if police > 0 then
-		text ..= "; police seized part of what was left"
+		text ..= if T ~= nil then string.format("; police confiscated %.0f%% of what was left", T.CFG.CONFISCATE_PCT * 100) else "; police confiscated part of what was left"
 	end
 	return text
 end
@@ -308,7 +308,7 @@ function M.add_round(r: any, raid: number, fastest: number?, winner: string): (b
 end
 
 local function counts(): boolean -- practice and test rounds leave the records alone
-	return setting("practice", 0) == 0 and not T.S.lootTest and not T.Icons.x.forced
+	return setting("practice", 0) == 0 and not T.S.lootTest and not T.Icons.x.forced and T.Icons.tour.cur == nil
 end
 
 local function save()
@@ -646,7 +646,7 @@ function M.draw() -- from the screen callback only
 		local x, y = w / 2 - bw / 2, h * 0.42
 		ui.draw_rect(x, y, bw, bh, 0.03, 0.04, 0.05, 0.92, 10 * k)
 		ui.draw_rect(x + 16 * k, y + 40 * k, bw - 32 * k, 2 * k, 1.0, 0.8, 0.1, 1, 1)
-		ui.draw_text(x + 18 * k, y + 14 * k, card.title, 255, 205, 40, 255)
+		ui.draw_text(x + 18 * k, y + 14 * k, card.title, 1, 0.8, 0.16, 1)
 		for i, line in card.lines do
 			ui.draw_text(x + 18 * k, y + (50 + (i - 1) * 26) * k, line, 255, 255, 255, 255)
 		end

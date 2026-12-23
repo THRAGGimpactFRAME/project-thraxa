@@ -482,6 +482,54 @@ function L.event(what: string, T: any): string?
 		I.skip_vehicle(name, false)
 		S.vlookPause, S.vlookFaults = pause, faults
 		T.dbg(string.format("SKIPTEST failed=%s paused=%s saved=%s skipped after=%s", tostring(not ok1), tostring(paused), tostring(kept), tostring(ok2 and v2 == nil)))
+	elseif string.sub(what, 1, 5) == "zone " then -- "zone escape 60": test corners (never saved) that far round the building; "zone escape off"
+		local role, far = string.match(what, "^zone (%S+) (%S+)$")
+		local marks = T.marks
+		if role ~= nil and marks[role] ~= nil then
+			local lo, hi = { x = math.huge, y = math.huge, z = math.huge }, { x = -math.huge, y = -math.huge, z = 0.0 }
+			for _, p in marks.building do
+				lo.x, lo.y, lo.z = math.min(lo.x, p.x), math.min(lo.y, p.y), math.min(lo.z, p.z)
+				hi.x, hi.y = math.max(hi.x, p.x), math.max(hi.y, p.y)
+			end
+			local r = tonumber(far)
+			-- a flat block goes on the roof, round the helicopter's height
+			local z = if string.sub(role, 1, 5) == "floor" and marks.heli[1] ~= nil then marks.heli[1].z else lo.z
+			marks[role] = if r == nil then {} else {
+				{ x = lo.x - r, y = lo.y - r, z = z }, { x = hi.x + r, y = lo.y - r, z = z },
+				{ x = hi.x + r, y = hi.y + r, z = z }, { x = lo.x - r, y = hi.y + r, z = z },
+			}
+			T.dbg(string.format("ZONE %s: %d corners, x %.0f..%.0f y %.0f..%.0f z %.1f", role, #marks[role], lo.x - (r or 0), hi.x + (r or 0), lo.y - (r or 0), hi.y + (r or 0), z))
+		end
+	elseif what == "guards-dead" then -- as if every guard had been killed
+		T.S.guardsSeen, T.S.guardsDead, T.S.raiderLock = true, true, false
+	elseif what == "where" then
+		local b, x, y, z = T.me_bot(), T.coords(T.player_ped())
+		if b ~= nil and x ~= nil then
+			T.dbg(string.format("WHERE %s at %.1f,%.1f,%.1f in building %s, prep left %.0f, entered %s, in police zone %s, escaped %s, wall %d pieces", T.bot_role(b), x, y, z, tostring(T.in_building(x, y, z)), T.S.setupLeft, tostring(b.entered == true), tostring(b.inZone == true), tostring(b.escaped == true), #I.x.wall))
+		end
+	elseif string.sub(what, 1, 5) == "tour " then -- "tour K": go to that test; "tour stop"
+		local i = 0
+		for n, t in I.tour.TESTS do
+			i = if t.id == string.sub(what, 6) then n else i
+		end
+		if string.sub(what, 6, 12) == "forget " then -- "tour forget L": a mark a test made
+			I.tour.forget(string.sub(what, 13))
+		elseif what == "tour stop" then
+			I.tour.stop()
+		elseif I.tour.TESTS[i] ~= nil then
+			I.tour.go(i)
+		end
+	elseif string.sub(what, 1, 5) == "back " then -- "back 82ACE2D4 0": one lent item out of your bag
+		I.x.goods_do(what)
+	elseif what == "hit" then -- as if the first hit had just landed
+		T.S.firstHit, T.S.policeTimer = true, 0.0
+	elseif what == "gone" then -- one raider bot counts as escaped: the police may confiscate at the round's end
+		for _, b in T.S.bots do
+			if T.bot_role(b) == "raider" and not b.isPlayer and not b.dead then
+				b.escaped = true
+				break
+			end
+		end
 	elseif what == "menu" then
 		T.dbg("MENU: " .. I.menu.words())
 	elseif what == "key place" then
@@ -534,7 +582,7 @@ function L.event(what: string, T: any): string?
 		T.dbg(string.format("BOMBS: %s", if ok2 then tostring(n) else "?"))
 	elseif what == "checks" then -- every file's own checks: no world, no save touched
 		local good, bad = 0, 0
-		for name, M in { build = I.build, prep = I.x.prep, round = I.round, settings = I.set, me = I.me, down = I.x.down, gear = I.gear, keys = I.keys } :: { [string]: any } do
+		for name, M in { build = I.build, mark = I.mark, loadout = I.loadout, spawns = I.spawns, tour = I.tour, flat = { test = I.x.flat_test }, prep = I.x.prep, round = I.round, settings = I.set, me = I.me, down = I.x.down, gear = I.gear, keys = I.keys } :: { [string]: any } do
 			local ok, list = pcall(M.test)
 			if not ok or type(list) ~= "table" then
 				bad += 1
@@ -558,6 +606,47 @@ function L.event(what: string, T: any): string?
 			I.set.set(key, if v == "true" then true elseif v == "false" then false else tonumber(v))
 			T.dbg(string.format("setting %s = %s", key, tostring(I.set.get(key))))
 		end
+	elseif string.sub(what, 1, 4) == "try " then -- thraxa_gear.luau, G.try
+		I.gear.try_later(what)
+	elseif what == "gear-test" then
+		local n, bad = 0, 0
+		for _, r in I.gear.test() do
+			n += 1
+			if not r[1] then
+				bad += 1
+				T.dbg("FAIL " .. r[2])
+			end
+		end
+		T.dbg(string.format("GEAR TEST: %d checks, %d failed", n, bad))
+	elseif what == "picker on" or what == "picker off" then -- the spawn selector in test matches too
+		I.spawns.force = what == "picker on"
+	elseif string.sub(what, 1, 5) == "spot " then -- "spot roadblock X Y Z H": a mark for this test only, never saved
+		local role, x, y, z, h = string.match(what, "^spot (%a+) (%S+) (%S+) (%S+) (%S+)$")
+		if role ~= nil and T.marks[role] ~= nil then
+			table.insert(T.marks[role], { x = tonumber(x), y = tonumber(y), z = tonumber(z), h = tonumber(h), test = true })
+		end
+	elseif what == "spots off" then
+		for _, list in T.marks do
+			for i = #list, 1, -1 do
+				if list[i].test then
+					table.remove(list, i)
+				end
+			end
+		end
+	elseif what == "spots" then
+		for _, role in { "roadblock", "spikes", "car" } do
+			for i, p in I.spawns.list(role) :: { any } do
+				T.dbg(string.format("SPOT %s %d at %.0f,%.0f", role, i, p.x, p.y))
+			end
+		end
+		local b = T.me_bot()
+		if b ~= nil and b.spawn ~= nil then
+			T.dbg(string.format("SPOT yours %.1f,%.1f, loot spots %d, cars %d, heli %s", b.spawn.x, b.spawn.y, #T.S.lootSpots, #I.spawns.list("car"), tostring(T.S.heli ~= nil)))
+		end
+	elseif what == "body" then
+		I.gear.body()
+	elseif what == "gear-parts" then
+		I.gear.look_parts()
 	elseif what == "gear" then -- read what you carry
 		I.gear.look()
 	elseif what == "gear-on" or what == "gear-off" then -- the chosen guns for you too, in this session

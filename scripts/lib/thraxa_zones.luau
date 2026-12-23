@@ -7,7 +7,7 @@ local X: any = {
 	block = { cars = {}, done = {}, strips = {}, lockAt = {}, locked = {} }, -- this round's road block and spike trap cars and strips
 	prepWarned = false,
 	STRIP = "",
-	OUTLINE = { building = true, prepzone = true, floor1 = true, floor2 = true, floor3 = true }, -- marks that are corners of an outline
+	OUTLINE = { building = true, prepzone = true, floor1 = true, floor2 = true, floor3 = true, policezone = true, escape = true }, -- marks that are corners of an outline
 	wallOff = false, -- the ' key hides the pink wall
 	PIECES = 4, -- strips laid end to end across the road (one is 1.9 m)
 }
@@ -410,7 +410,10 @@ function X.goods_tick(N: any, player_ped: any, dbg: any)
 			dbg("goods " .. what .. ": inventory root not readable")
 			return
 		end
-		G.job = { what = what, inv = inv, stack = { { g = root, item = buffer.readu32(rec, 0x10), kids = buffer.readu32(rec, 0x38), i = 0 } }, found = {}, boxes = {}, seen = 0, drop = nil, asked = 0, beat = false, pass = G.pass or 1 }
+		G.job = { what = what, inv = inv, stack = { { g = root, item = buffer.readu32(rec, 0x10), kids = buffer.readu32(rec, 0x38), i = 0 } }, found = {}, boxes = {}, seen = 0, drop = nil, asked = 0, beat = false, pass = G.pass or 1, only = nil :: number?, keep = 0 }
+		if string.sub(what, 1, 5) == "back " then -- "back ITEM KEEP": the special item you were lent (thraxa_loadout.luau)
+			G.job.only, G.job.keep = tonumber(string.sub(what, 6, 13), 16), tonumber(string.sub(what, 15)) or 0
+		end
 		G.pass = nil
 		return
 	end
@@ -454,7 +457,7 @@ function X.goods_tick(N: any, player_ped: any, dbg: any)
 			if ok and got == true then
 				local item, kids = buffer.readu32(rec, 0x10), buffer.readu32(rec, 0x38)
 				local guid = buffer.readstring(rec, 0, 16)
-				if X.GOODS[item] ~= nil then
+				if (if job.only ~= nil then item == job.only else X.GOODS[item] ~= nil) then
 					table.insert(job.found, { g = guid, item = item, n = buffer.readu32(rec, 0x30), under = top.item, slot = buffer.readu32(rec, 0x24) })
 				end
 				if item == X.BODY then
@@ -477,7 +480,7 @@ function X.goods_tick(N: any, player_ped: any, dbg: any)
 	local total = 0
 	for _, r in job.found do
 		total += r.n
-		dbg(string.format("goods %s: %d %s under %08X slot %08X%s", job.what, r.n, X.GOODS[r.item], r.under, r.slot,
+		dbg(string.format("goods %s: %d %s under %08X slot %08X%s", job.what, r.n, X.GOODS[r.item] or string.format("%08X", r.item), r.under, r.slot,
 			if G.known ~= nil and G.known[r.g] == nil then " (new since the match began)" else ""))
 	end
 	dbg(string.format("goods %s: %d stack(s), %d in all, %d records read", job.what, #job.found, total, job.seen))
@@ -498,6 +501,12 @@ function X.goods_tick(N: any, player_ped: any, dbg: any)
 			end
 		end
 		return
+	elseif job.only ~= nil then
+		if total > job.keep then -- one at most: one was lent
+			job.drop = { { g = job.found[#job.found].g, item = job.only, n = 1 } }
+			return
+		end
+		G.backDone = job.only
 	elseif string.sub(job.what, 1, 5) == "drop " then -- development: "drop ITEM UNDER COUNT" clears exactly that stack
 		local hit = {}
 		for _, r in job.found do
@@ -1513,11 +1522,11 @@ function X.init(T: any)
 	X.SUV = { model = Icons.SUV, preset = 0x82D4A58C }
 	X.STRIP = T.mm3("prop_am_ld_stinger_01a") or ""
 
-	-- The prep zone: an outline of its own (marked like the building). During the 30 s prep guards may
+	-- The prep zone: an outline of its own (marked like the building). During the prep guards may
 	-- go anywhere in it and raiders are kept out of it; then it is gone and guards are locked in the building.
 	function X.in_prep(x: number, y: number, z: number, margin: number?): boolean
 		local poly = marks.prepzone
-		if S.setupLeft <= 0 or #poly < 3 or not in_outline(x, y, margin, poly) then
+		if S.setupLeft <= 0 or not T.Icons.mark.ready(poly) or not in_outline(x, y, margin, poly) then
 			return false
 		end
 		local low = math.huge
@@ -1568,6 +1577,93 @@ function X.init(T: any)
 		return x, y
 	end
 
+	-- ---- The outer lines: corners joined A-B-C-...-A. "policezone": police who are in cannot leave it.
+	-- "escape": raiders past it got away once every guard is dead. Not marked: the 1 km ring. ----
+	function X.beyond(role: string, x: number, y: number): boolean
+		local list = marks[role]
+		if Icons.mark.ready(list) then
+			return not in_outline(x, y, 0.0, list)
+		end
+		return dist2d(x, y, T.CFG.MOTEL.x, T.CFG.MOTEL.y) > T.CFG.POLICE_ZONE
+	end
+
+	function X.getaway(): string
+		return if Icons.mark.ready(marks.escape) then "past the marked escape line" else string.format("%.0f m away", T.CFG.POLICE_ZONE)
+	end
+
+	-- Every officer, every tick: remembers where they stood inside, and puts them back there. False: no
+	-- marked zone, the main script's ring does it.
+	function X.police_back(b: any, h: string, x: number, y: number, z: number, out: boolean): boolean
+		if not Icons.mark.ready(marks.policezone) then
+			return false
+		end
+		if not out then
+			if b.pzT == nil or S.clock - b.pzT > 0.5 or S.clock < b.pzT then
+				b.pzT, b.pzA, b.pzB = S.clock, b.pzB, { x = x, y = y, z = z }
+			end
+			return true
+		end
+		if b.isPlayer and not X.prep.outside(nil, true, nil, "radius") then
+			return true
+		end
+		local p = b.pzA or b.pzB
+		if p ~= nil then
+			set_ped_pos(h, p.x, p.y, p.z)
+			pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
+			if b.isPlayer then
+				pcall(vise.subtitle.show, "Police can't leave the zone", 2500)
+			end
+		end
+		return true
+	end
+
+	-- The outer line in force for you, as dots on the map: the police zone for police, the escape line
+	-- for raiders once every guard is dead.
+	-- Only the dots near you: the game pins every far one to the edge of the radar.
+	local ring = { key = "", ids = {} :: { number }, x = 0.0, y = 0.0 }
+	function X.outer_role(): string?
+		local b = T.me_bot()
+		if not S.active or S.state ~= "active" or b == nil or b.dead or b.escaped then
+			return nil
+		end
+		local role = bot_role(b)
+		local want = if role == "police" then "policezone" elseif role == "raider" and S.guardsDead then "escape" else nil
+		return if want ~= nil and Icons.mark.ready(marks[want]) then want else nil
+	end
+	function X.outer_map()
+		local role = X.outer_role()
+		local key = if role ~= nil then role .. S.round else ""
+		local px, py = nil :: number?, nil :: number?
+		if role ~= nil then
+			px, py = coords(player_ped() or "")
+		end
+		if key == ring.key and (px == nil or py == nil or dist2d(px, py, ring.x, ring.y) < 20.0) then
+			return
+		end
+		for _, id in ring.ids do
+			T.remove_blip(id)
+		end
+		ring.key, ring.ids = key, {}
+		if role == nil or px == nil or py == nil then
+			return
+		end
+		ring.x, ring.y = px, py
+		for _, e in Icons.mark.edges(marks[role]) do
+			local len = dist2d(e.a.x, e.a.y, e.b.x, e.b.y)
+			local near = if len > 0 then ((px - e.a.x) * (e.b.x - e.a.x) + (py - e.a.y) * (e.b.y - e.a.y)) / len else 0.0 -- metres along
+			for k = math.max(0, math.floor((near - 100.0) / 10.0)), math.floor(math.min(len, near + 100.0) / 10.0) do
+				local t = k * 10.0 / len
+				local x, y = e.a.x + (e.b.x - e.a.x) * t, e.a.y + (e.b.y - e.a.y) * t
+				if #ring.ids < 40 and dist2d(px, py, x, y) < 100.0 then
+					local id = T.add_blip_at(x, y, e.a.z, 0x41DD2EAF, 0.35, "line")
+					if id ~= nil then
+						table.insert(ring.ids, id)
+					end
+				end
+			end
+		end
+	end
+
 	-- Called for every living player and bot: true when they stood in a closed zone and were moved out.
 	function X.floor_gate(b: any, h: string, x: number, y: number, z: number): boolean
 		if X.floor_hit(x, y, z) == nil then
@@ -1582,6 +1678,8 @@ function X.init(T: any)
 		local p = b.fzA or b.fzB
 		if p ~= nil and dist2d(p.x, p.y, x, y) < 12.0 and math.abs(p.z - z) < 6.0 and X.floor_hit(p.x, p.y, p.z) == nil then
 			set_ped_pos(h, p.x, p.y, p.z)
+		elseif b.last ~= nil and z > T.bldg_ground_z() + 2.5 and T.in_building(b.last.x, b.last.y, b.last.z) and X.floor_hit(b.last.x, b.last.y, b.last.z) == nil then
+			set_ped_pos(h, b.last.x, b.last.y, b.last.z) -- up high: never beside a roof, down into the yard
 		else
 			local ox, oy = X.step_out(x, y, z)
 			set_ped_pos(h, ox, oy, z)
@@ -1589,13 +1687,13 @@ function X.init(T: any)
 		pcall(N, "ENTITY::SET_ENTITY_VELOCITY", "h,v3->", h, 0.0, 0.0, 0.0)
 		if b.isPlayer and S.clock - (X.floorSaid or -10.0) > 4.0 then
 			X.floorSaid = S.clock
-			pcall(vise.subtitle.show, "Closed area on this floor", 2500)
+			pcall(vise.subtitle.show, "Closed area", 2500)
 		end
 		return true
 	end
 
 	function X.floor_counts(): string
-		return string.format("floor zone corners %d/%d/%d", #marks.floor1, #marks.floor2, #marks.floor3)
+		return string.format("flat blocks %d/%d/%d | police zone %d | escape line %d", #marks.floor1, #marks.floor2, #marks.floor3, #marks.policezone, #marks.escape)
 	end
 
 	-- The ' key: the pink wall on or off (remembered). Only the picture: the zones themselves stay in force.
@@ -1611,7 +1709,7 @@ function X.init(T: any)
 	-- ---- The pink wall: the zone line in force, see-through, like the line of a race ----
 	-- Worked out every tick from the camera, drawn on the VISE overlay (so it is drawn over things in
 	-- front of it). The screen scale comes from the game's own projection of a point ahead of the camera.
-	X.wall = {} :: { { p: { number }, a: number } } -- corners x1, y1, x2, y2 ... (0..1 of the screen) and strength
+	X.wall = {} :: { { p: { number }, a: number, c: { number }? } } -- corners x1, y1, x2, y2 ... (0..1 of the screen) and strength
 	X.wallKind = ""
 	X.cam = nil :: { [string]: number }?
 	X.WALL_H = 4.0
@@ -1671,6 +1769,7 @@ function X.init(T: any)
 	function X.wall_tick()
 		asks = 0
 		X.cam = nil
+		X.outer_map()
 		local ok, err = pcall(X.wall_build) -- a fault in the wall must never stop the whole mode
 		if not ok then
 			X.wall = {}
@@ -1693,7 +1792,7 @@ function X.init(T: any)
 			end
 		elseif S.state == "active" then
 			if S.setupLeft > 0 then
-				local prep = #marks.prepzone >= 3
+				local prep = T.Icons.mark.ready(marks.prepzone)
 				poly, X.wallKind = if prep then marks.prepzone else marks.building, if prep then "prepzone" else "building"
 			elseif not S.guardsDead then
 				poly, X.wallKind = marks.building, "building"
@@ -1710,55 +1809,136 @@ function X.init(T: any)
 		end
 		if poly ~= nil and #poly >= 2 then
 			local flat = not S.active and marks[role] == poly and string.sub(role, 1, 5) == "floor"
-			X.wall_pieces(poly, reach, px, py, if flat then 2.6 else X.WALL_H, flat)
+			local far = not S.active and (role == "policezone" or role == "escape")
+			X.wall_pieces(poly, reach, px, py, if flat then 0.5 else X.WALL_H, flat, if far then pz else nil, if role == "escape" and far then { 0.25, 1.0, 0.45 } elseif far then { 0.3, 0.55, 1.0 } else nil)
 		end
-		if S.active and S.state == "active" then -- the closed zones of the floor you are on
-			for _, f in FLOORS do
-				local fp = marks[f]
-				if #fp >= 3 and math.abs(pz - level(fp)) < 2.0 then
-					X.wall_pieces(fp, 25.0, px, py, 2.6, true)
+		for _, f in FLOORS do -- flat blocks near your height, from above or below
+			local fp = marks[f]
+			if #fp >= 3 and (S.active and S.state == "active" or role == f) and math.abs(pz - level(fp)) < 6.0 then
+				X.flat_pieces(fp, 25.0, px, py)
+				if S.active then
+					X.wall_pieces(fp, 25.0, px, py, 0.5, true)
 				end
 			end
 		end
+		local outer = X.outer_role()
+		if outer ~= nil then
+			X.wall_pieces(marks[outer], 80.0, px, py, X.WALL_H, false, pz, if outer == "escape" then { 0.25, 1.0, 0.45 } else { 0.3, 0.55, 1.0 })
+		end
+	end
+
+	-- Pure checks of the lying surface (no game calls).
+	function X.flat_test(): { { any } }
+		local function strips(...: number): (number, number)
+			local v, l, area = { ... }, {}, 0.0
+			for i = 1, #v, 2 do
+				table.insert(l, { x = v[i], y = v[i + 1], z = 0.0 })
+			end
+			local s = X.flat_strips(Icons.mark.edges(l))
+			for _, q in s do
+				area += (q[2] - q[1]) * (q[4] - q[3])
+			end
+			return #s, area
+		end
+		local n1, a1 = strips(0, 0, 10, 0, 10, 10, 0, 10)
+		local n2, a2 = strips(0, 0, 12, 0, 12, 12, 8, 12, 8, 4, 4, 4, 4, 12, 0, 12) -- a U
+		return {
+			{ n1 == 10 and math.abs(a1 - 100) < 0.1, string.format("flat block: a square is covered (%d strips, %.0f m2)", n1, a1) },
+			{ n2 == 20 and math.abs(a2 - 112) < 0.1, string.format("flat block: the open middle of a U stays free (%d strips, %.0f m2)", n2, a2) },
+		}
+	end
+
+	-- One four-cornered piece as the camera sees it, cut off 0.3 m in front of it.
+	function X.add_piece(c4: { { number } }, a: number, tint: { number }?)
+		local cam = X.cam :: { [string]: number }
+		local vs: { { number } } = {}
+		for _, q in c4 do
+			local vx, vy, vd = X.view(q[1], q[2], q[3])
+			table.insert(vs, { vx, vy, vd })
+		end
+		local out: { number } = {}
+		for j = 1, 4 do
+			local u, v = vs[j], vs[(j % 4) + 1]
+			if u[3] >= 0.3 then
+				table.insert(out, 0.5 + u[1] / u[3] * cam.kx)
+				table.insert(out, 0.5 - u[2] / u[3] * cam.ky)
+			end
+			if (u[3] >= 0.3) ~= (v[3] >= 0.3) then
+				local t = (0.3 - u[3]) / (v[3] - u[3])
+				table.insert(out, 0.5 + (u[1] + (v[1] - u[1]) * t) / 0.3 * cam.kx)
+				table.insert(out, 0.5 - (u[2] + (v[2] - u[2]) * t) / 0.3 * cam.ky)
+			end
+		end
+		if #out >= 6 then
+			table.insert(X.wall, { p = out, a = math.clamp(a, 0.0, 1.0), c = tint })
+		end
+	end
+
+	-- The lying surface of a flat block: strips 1 m deep (wider on a big one), cut where the outline runs.
+	function X.flat_pieces(poly: { Spot }, reach: number, px: number, py: number)
+		local sides, z0 = Icons.mark.edges(poly), level(poly) - 0.95
+		for _, s in X.flat_strips(sides) do
+			local d = dist2d(px, py, math.clamp(px, s[1], s[2]), (s[3] + s[4]) / 2)
+			if d < reach and #X.wall < 160 then
+				X.add_piece({ { s[1], s[3], z0 }, { s[2], s[3], z0 }, { s[2], s[4], z0 }, { s[1], s[4], z0 } }, (reach - d) / (reach * 0.4))
+			end
+		end
+	end
+	function X.flat_strips(sides: { any }): { { number } } -- { x from, x to, y from, y to }
+		local lo: number, hi: number = math.huge, -math.huge
+		for _, e in sides do
+			lo, hi = math.min(lo, e.a.y, e.b.y), math.max(hi, e.a.y, e.b.y)
+		end
+		local out: { { number } } = {}
+		local base: number, span: number = lo :: any, (hi :: any) - (lo :: any)
+		if span <= 0 then
+			return out
+		end
+		local rows = math.clamp(math.ceil(span), 1, 50)
+		local deep = span / rows
+		for k = 0, rows - 1 do
+			local y, xs = base + (k + 0.5) * deep, {} :: { number }
+			for _, e in sides do
+				local a, b = e.a, e.b
+				if (a.y <= y) ~= (b.y <= y) then
+					table.insert(xs, a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y))
+				end
+			end
+			table.sort(xs)
+			for i = 1, #xs - 1, 2 do
+				table.insert(out, { xs[i], xs[i + 1], base + k * deep, base + (k + 1) * deep })
+			end
+		end
+		return out
 	end
 
 	-- flat: stands on the marked height (a floor inside a building), not on the ground below it.
-	function X.wall_pieces(poly: { Spot }, reach: number, px: number, py: number, tall: number, flat: boolean)
-		local cam = X.cam :: { [string]: number }
-		local n = #poly
-		for i = 1, if n >= 3 then n else 1 do
-			local a, b = poly[i], poly[(i % n) + 1]
+	-- own: your height, for lines so long that the marked corners say nothing about the ground here.
+	function X.wall_pieces(poly: { Spot }, reach: number, px: number, py: number, tall: number, flat: boolean, own: number?, tint: { number }?)
+		for _, e in T.Icons.mark.edges(poly) do
+			if e.kind == "gap" or (S.active and e.kind == "solo") then
+				continue -- only what you marked; a line that blocks nobody is shown while marking only
+			end
+			local a, b = e.a, e.b
 			local len = dist2d(a.x, a.y, b.x, b.y)
-			local parts = math.clamp(math.ceil(len / 3.0), 1, 60)
-			for k = 0, (if len < 0.3 then 0 else parts) - 1 do
+			if len < 0.3 then
+				continue
+			end
+			local parts = math.max(1, math.ceil(len / 3.0))
+			-- only the stretch within reach of you: a line may be kilometres long
+			local near = ((px - a.x) * (b.x - a.x) + (py - a.y) * (b.y - a.y)) / (len * len)
+			for k = math.max(0, math.floor((near - reach / len) * parts)), math.min(parts - 1, math.ceil((near + reach / len) * parts)) do
 				local t0, t1 = k / parts, (k + 1) / parts
 				local x0, y0, z0 = a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0, a.z + (b.z - a.z) * t0 - 1.1
 				local x1, y1, z1 = a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1, a.z + (b.z - a.z) * t1 - 1.1
+				if own ~= nil then
+					z0, z1 = own - 1.1, own - 1.1
+				end
 				local d = dist2d(px, py, (x0 + x1) / 2, (y0 + y1) / 2)
 				if d < reach and #X.wall < 160 then
-					-- the piece's 4 corners as the camera sees them, cut off 0.3 m in front of it
+					-- the piece's 4 corners
 					local c4 = { { x0, y0, if flat then z0 else X.foot(x0, y0, z0) }, { x1, y1, if flat then z1 else X.foot(x1, y1, z1) }, { x1, y1, z1 + tall }, { x0, y0, z0 + tall } }
-					local vs: { { number } } = {}
-					for _, q in c4 do
-						local vx, vy, vd = X.view(q[1], q[2], q[3])
-						table.insert(vs, { vx, vy, vd })
-					end
-					local out: { number } = {}
-					for j = 1, 4 do
-						local u, v = vs[j], vs[(j % 4) + 1]
-						if u[3] >= 0.3 then
-							table.insert(out, 0.5 + u[1] / u[3] * cam.kx)
-							table.insert(out, 0.5 - u[2] / u[3] * cam.ky)
-						end
-						if (u[3] >= 0.3) ~= (v[3] >= 0.3) then
-							local t = (0.3 - u[3]) / (v[3] - u[3])
-							table.insert(out, 0.5 + (u[1] + (v[1] - u[1]) * t) / 0.3 * cam.kx)
-							table.insert(out, 0.5 - (u[2] + (v[2] - u[2]) * t) / 0.3 * cam.ky)
-						end
-					end
-					if #out >= 6 then
-						table.insert(X.wall, { p = out, a = math.clamp((reach - d) / (reach * 0.4), 0.0, 1.0) })
-					end
+					X.add_piece(c4, (reach - d) / (reach * 0.4), tint)
 				end
 			end
 		end
@@ -1779,6 +1959,7 @@ function X.init(T: any)
 		for _, q in X.wall do
 			local p: { number } = q.p
 			local n = #p // 2
+			local c: { number } = q.c or { 1.0, 0.25, 0.7 }
 			local lo: number, hi: number = math.huge, -math.huge
 			for i = 1, n do
 				lo, hi = math.min(lo, p[i * 2 - 1] * w), math.max(hi, p[i * 2 - 1] * w)
@@ -1798,8 +1979,8 @@ function X.init(T: any)
 				end
 				top, foot = math.max(top, 0), math.min(foot, h)
 				if foot - top >= 1 then
-					if not vise.ui.draw_rect_gradient(s * STEP, top, STEP, foot - top, 1.0, 0.25, 0.7, 0.10 * q.a, 1.0, 0.25, 0.7, 0.42 * q.a, 1) then
-						vise.ui.draw_rect(s * STEP, top, STEP, foot - top, 1.0, 0.25, 0.7, 0.25 * q.a)
+					if not vise.ui.draw_rect_gradient(s * STEP, top, STEP, foot - top, c[1], c[2], c[3], 0.10 * q.a, c[1], c[2], c[3], 0.42 * q.a, 1) then
+						vise.ui.draw_rect(s * STEP, top, STEP, foot - top, c[1], c[2], c[3], 0.25 * q.a)
 					end
 				end
 			end
@@ -2345,7 +2526,7 @@ function X.init(T: any)
 		if not Icons.set.police() then -- guards against raiders only: no police cars on the roads either
 			return
 		end
-		for i, p in marks.roadblock do
+		for i, p in Icons.spawns.list("roadblock") do
 			local hd = p.h or 0.0
 			local rx, ry = math.cos(hd), math.sin(hd) -- across the road
 			if i > CFG.ROADBLOCKS or not X.block_car("roadblock" .. i .. "a", p.x - rx * 3.1, p.y - ry * 3.1, p.z - 1.0, hd - math.pi / 2, X.SUV)
@@ -2353,7 +2534,8 @@ function X.init(T: any)
 				break
 			end
 		end
-		if #marks.spikes == 0 or X.STRIP == "" then
+		local spikes = Icons.spawns.list("spikes")
+		if #spikes == 0 or X.STRIP == "" then
 			return
 		end
 		if X.stripSize == nil then -- which way the prop is long, and how long
@@ -2373,7 +2555,7 @@ function X.init(T: any)
 			X.stripSize = { len = len, turn = turn }
 		end
 		local size = X.stripSize :: { len: number, turn: number }
-		for i, p in marks.spikes do
+		for i, p in spikes do
 			if i > CFG.SPIKE_TRAPS then
 				break
 			end
@@ -2388,13 +2570,13 @@ function X.init(T: any)
 
 	-- What to do for each kind of mark (shown when 0 switches to it).
 	X.MARK_HELP = {
-		building = "Marking the building: hold {shot} and shoot a corner, aim + {save}, or put a waypoint on the map (each = the next corner). {undo} takes back the last",
-		prepzone = "Marking the PREP ZONE (where guards may go during the 30 s prep): corners one after another, as for the building (aim + {save}, hold {shot} and shoot, or a map waypoint)",
-		floor1 = "Marking CLOSED FLOOR ZONE 1: stand on that floor and mark corners (aim + {save}, or hold {shot} and shoot). Nobody may enter it on this floor; other floors stay open",
-		floor2 = "Marking CLOSED FLOOR ZONE 2: stand on that floor and mark corners (aim + {save}, or hold {shot} and shoot)",
-		floor3 = "Marking CLOSED FLOOR ZONE 3: stand on that floor and mark corners (aim + {save}, or hold {shot} and shoot)",
-		roadblock = "Marking a ROAD BLOCK: stand in the middle of the road, face along it, press {save} (two police SUVs nose to nose across it)",
-		spikes = "Marking a SPIKE TRAP: stand in the middle of the road, face along it, press {save} (a spike strip across it, a police car beside it)",
+		building = "Marking the building: two points = one line, the next line can start anywhere. Hold {shot} and shoot, aim + {save}, or a map waypoint. {undo} takes back the last point",
+		prepzone = "Marking the PREP ZONE (where guards may go during the prep): lines of two points, as for the building (aim + {save}, hold {shot} and shoot, or a map waypoint)",
+		floor1 = "Marking FLAT BLOCK 1 (roof, floor or ground): stand on it and mark its corners in order (aim + {save}, or hold {shot} and shoot). Nobody may be on it; above and below stay open",
+		floor2 = "Marking FLAT BLOCK 2 (roof, floor or ground): stand on it and mark its corners in order (aim + {save}, or hold {shot} and shoot)",
+		floor3 = "Marking FLAT BLOCK 3 (roof, floor or ground): stand on it and mark its corners in order (aim + {save}, or hold {shot} and shoot)",
+		policezone = "Marking the POLICE ZONE: corners joined A-B-C and back to A, easiest with map waypoints. Police who are in cannot leave it",
+		escape = "Marking the ESCAPE LINE: corners joined A-B-C and back to A, easiest with map waypoints. Raiders who get past it with all guards dead got away",
 	} :: { [string]: string }
 
 	-- The "cars" test: photos of police cars to choose from, one after another on the road (no match).
@@ -2667,7 +2849,7 @@ function X.init(T: any)
 			X.wallOff = tt.off == true
 			pcall(vise.storage.set, "pink_wall_off", X.wallOff)
 			marks.floor1, marks.floor2 = tt.f1, tt.f2
-			marks.roadblock, marks.spikes, marks.prepzone = tt.rb, tt.sp, tt.pz -- yours again (the test ones were never saved)
+			marks.roadblock, marks.spikes, marks.prepzone, marks.building = tt.rb, tt.sp, tt.pz, tt.bd -- yours again (the test ones were never saved)
 			st.step, st.t = 9, 0.0
 		end
 	end

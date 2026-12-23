@@ -29,13 +29,13 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Pot resets to 100k every round.
 
 ## Zones
-- PREP ZONE (optional, its own marked outline): for the 30 s prep guards may use all of it and raiders are kept out; then it is gone and guards are locked in the BASE ZONE.
+- PREP ZONE (optional, its own marked outline): for the prep guards may use all of it and raiders are kept out; then it is gone and guards are locked in the BASE ZONE.
 - A see-through pink wall shows the zone line in force (' hides or shows it).
-- CLOSED FLOOR ZONES (optional, up to 3): marked areas nobody may enter, on one floor only.
-- ROAD BLOCKS and SPIKE TRAPS stand at their marks (up to 2 each) from the start of the round.
-- BASE ZONE: the motel building, outlined by marked corners joined in order (A->B->C->...->A). Raiders who enter cannot leave until ALL 5 guards are dead.
+- FLAT BLOCKS (optional, up to 3): marked areas nobody may enter, on one floor, roof or piece of ground only.
+- ROAD BLOCKS and SPIKE TRAPS stand at their marks (up to 10 marked each, 2 used per round unless the menu says otherwise) from the start of the round.
+- BASE ZONE: the motel building, outlined by marked lines (two points each, in any order, not necessarily touching; open stretches between them are closed straight). Raiders who enter cannot leave until ALL 5 guards are dead.
 - Crossing the line (a vault, a slide): "Get back!" for 2 s, with no looting or shooting, then the player is put back where they stood 1 second earlier. Bots are put back at once.
-- POLICE ZONE: 1 km radius centered on the base. Once police enter it (in a car or on foot)
+- POLICE ZONE: marked corner by corner, or a 1 km radius centered on the base if not marked. Once police enter it (in a car or on foot)
   they cannot leave it for the rest of the round.
 
 ## Police dispatch
@@ -45,13 +45,13 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Map: guards and raiders see the police as blue dots, but never each other. The police see neither team. Your own team is always shown; getaway cars only to raiders.
 - Testing view (`X.TEST_VIEW` in thraxa_zones.luau, on for now): every enemy is also marked through walls, guards and raiders red, police blue. Set it to false for a real match.
 - The building lock does not apply to police: they go in and out freely, and fight both teams.
-- Confiscation: police can bank at most 25% of what is LEFT in the base
+- Confiscation: police can bank a share of what is LEFT in the base: 25%, changed in the menu (Police cut, 0 to 100%)
   (e.g. 50k left -> 12.5k). Confiscated money is only credited when police "win"
   (all raiders and guards dead or raiders escaped).
 
 ## Extraction (raiders, after all 5 guards are dead)
 - Roof: the mod spawns a helicopter at the motel roof; reaching it = escape.
-- Street: cross the 1 km police-zone boundary on foot/vehicle; police lose them there.
+- Street: cross the marked escape line (1 km from the base if not marked) on foot/vehicle; police lose them there.
 
 ## Win conditions
 - After 6 rounds: RAIDERS total vs GUARDS total (they swap roles, so totals follow the
@@ -60,12 +60,17 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Every team has a final pot after 6 rounds.
 
 ## Loadouts (fully modded, suppressors excluded by default)
-- POLICE: handgun + one primary (AR/tactical/shotgun/SMG); 1 spike trap each;
+- POLICE: handgun + one primary (AR/tactical/shotgun/SMG);
   exactly 1 flashbang in the team (one designated player).
 - RAIDERS: handgun + one primary; C4 usable on safes only (no throwing);
   exactly 1 raider gets suppressors on both guns (team perk).
 - GUARDS: handgun + one primary (AR/tactical/shotgun/SMG/LMG);
   exactly 2 guards get a demo pack (1 molotov, 1 grenade, 1 C4).
+
+## Spawn selector
+- 15 s before each prep (menu, not part of the prep time): each player picks a marked spot, else it is random.
+- Police also pick the road block and spike trap spots.
+- The menu limits how many loot spots, getaway cars, road blocks and spike traps appear per round.
 
 ## Round end conditions (any one)
 - All 5 guards dead (raiders may then loot freely + extract).
@@ -80,7 +85,7 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Bots carry guns as game items: guards and raiders an SMG + pistol, police a carbine + pistol.
 - Bot against bot: the game never takes another bot as a target and drops the damage, so the mod does it: the bot is sent to aim and shoot (a new spot every 2 s), and each shot rolls for a hit (about 1 in 3 close by, less far away, only with a clear view; pistol 24, SMG 20, carbine 28 of 150 health). Fights with the player are the game's own. With nobody near, raiders in the building go after the nearest guard on any floor. Where the game has no way up for bots, a raider or officer who got nowhere for 12 s is put on the enemy's floor, never while the player can see it.
 - Raider cars and the helicopter cannot be damaged until a raider sits in them, and again after the last raider gets out. A guard or an officer inside changes nothing.
-- The bots' special gear (demo packs, police flashbang) is handed out; bots do not throw it at each other. Suppressors: not possible yet. Safes: none. The player keeps their own guns.
+- The bots' special gear (demo packs, police flashbang) is handed out; bots do not throw it at each other. The one raider with the suppressor is chosen (and handed on in the prep); bots carry standard guns. Safes: none. The player gets the chosen guns for the match and has their own back after it.
 - Bag collection via interaction prompt at loot spots; HUD shows round, pot, timers.
 - Every living teammate has a green marker with a down arrow over their head, also seen through walls and shown on the map. The game draws it; on another floor it becomes a green up or down arrow.
 - Doors of the building that the game keeps locked, barred or jammed are opened up during a match and given back afterwards.
@@ -90,9 +95,12 @@ Offline prototype with bots first; multiplayer (SixM) later.
 - Raider getaway cars stand on the ground on their wheels, facing the way they were marked, and can't be damaged while empty.
 
 ## Before and around a match
-- BUILD MODE (hold Ctrl+8 with no match running): walks through building corners, roof helicopter, guard spawns, loot, raider spawns, getaway cars, police spot and the optional parts. Ctrl+9 marks, / takes back, Ctrl+0 next, Ctrl+7 back. Walk tour and drive-the-route fill in spots for you. Setups are saved by name; a match can't start while something needed is missing.
-- PREP (30 s): a raider picks which raider spawn to start from (Ctrl+3); guards put down three barricades (Ctrl+9).
-- MENU (Ctrl+2, or Insert for the VISE menu with the mouse): custom match, hotkeys, guns. Settings: police on or off, round time, police delay, rounds, pot, enemy markers, practice (no enemies, or bots that don't shoot), time of day, weather, loot alarm, barricades, your own knock-down, guns per side. They count from the next match.
+- BUILD MODE (hold Ctrl+8 with no match running): walks through building lines, roof helicopter, guard spawns, loot, raider spawns, getaway cars, police spot and the optional parts. Ctrl+9 marks, / takes back, Ctrl+0 next, Ctrl+7 back. Walk tour and drive-the-route fill in spots for you. Setups are saved by name; a match can't start while something needed is missing.
+- COUNTDOWN at the top middle: prep time, then the seconds until the police come. White, bold, italic, outlined, no background.
+- LOADOUT during the prep (Ctrl+2): a gun and a pistol you carry, and who in the team holds the special items (demo packs, flashbang). They can be passed on until the prep ends.
+- TEST LIST (menu, A to Z): each test makes its own match without changing your settings or marks.
+- PREP (30 s, 5 to 300 s in the menu): a raider picks which raider spawn to start from (Ctrl+3); guards put down three barricades (Ctrl+9).
+- MENU (Ctrl+2, or Insert for the VISE menu with the mouse): custom match, hotkeys, loadouts. Settings: police on or off, round time, prep time, police delay, rounds, pot, enemy markers, practice (no enemies, or bots that don't shoot), time of day, weather, loot alarm, barricades, your own knock-down, guns per side, team perks (guards with a demo pack, officers with a flashbang; 0 to 5 each). They count from the next match.
 - POLICE OFF makes it a 5v5: guards against raiders only. No officers, no police cars, no road blocks or spike traps, no loot alarm, nothing is seized, and the police side can't be chosen. The setup then needs no police spot.
 - HOTKEYS: one key or two held together, changed in the menu. Two actions never share one: a taken hotkey is swapped. Ctrl, Shift, Alt, Enter, Space, W, A, S or D alone are refused.
 - REPORT after each round: money moved, kills, bags, best player, who won and why, with the records of that setup.

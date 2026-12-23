@@ -527,7 +527,7 @@ end
 local function may_pick(): any
 	local S = T.S
 	local b = T.me_bot()
-	if not S.active or S.state ~= "active" or S.setupLeft <= 0.5 or b == nil or b.dead or b.handle == nil or T.bot_role(b) ~= "raider" or #T.marks.raider < 2 then
+	if T.Icons.spawns.used() or not S.active or S.state ~= "active" or S.setupLeft <= 0.5 or b == nil or b.dead or b.handle == nil or T.bot_role(b) ~= "raider" or #T.marks.raider < 2 then
 		return nil
 	end
 	return b

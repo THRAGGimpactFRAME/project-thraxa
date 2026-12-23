@@ -48,6 +48,15 @@ local PRIMARY: { [string]: { Gun } } = { -- the classes each side may carry (thr
 local NUMBERS: { [string]: { number } } = {
 	round_time = { 10, 3, 30 }, -- minutes
 	police_delay = { 60, 0, 300 }, -- seconds after the first hit
+	pick_time = { 15, 0, 60 }, -- the spawn selector before each prep (thraxa_spawns.luau); 0: off
+	max_roadblock = { 2, 0, 4 }, -- how many of the marked spots are used each round
+	max_spikes = { 2, 0, 4 },
+	max_car = { 3, 0, 5 },
+	max_loot = { 1, 1, 5 },
+	prep_time = { 30, 5, 300 }, -- seconds before the raiders may go in
+	perk_guard = { 2, 0, 5 }, -- guards with a demo pack
+	perk_police = { 1, 0, 5 }, -- officers with a flashbang
+	police_cut = { 25, 0, 100 }, -- % of the goods left in the building that the police confiscate when they win
 	rounds = { 6, 1, 12 },
 	pot = { 100, 20, 100 }, -- $1000; 100 is all five bags
 	practice = { 0, 0, 2 },
@@ -57,10 +66,11 @@ local NUMBERS: { [string]: { number } } = {
 local BOOLS: { [string]: boolean } = {
 	police = true, -- false: guards against raiders only, 5v5
 	markers = true, -- enemies marked through walls (the script's testing view)
+	heli = true, -- the raiders' helicopter on the roof
 	loot_alarm = true,
 	barricades = true,
 	knockdown_me = true,
-	my_guns = false, -- the guns below for you too (thraxa_gear.luau: only guns you carry; nothing is added or removed)
+	my_guns = true, -- the guns below for you too (thraxa_gear.luau: one you do not carry is lent; all is put back)
 	spectate = true,
 }
 for _, role in ROLES do
@@ -147,6 +157,11 @@ local function restore()
 	end
 	local CFG = T.CFG
 	CFG.ROUND_TIME, CFG.POLICE_DELAY, CFG.ROUNDS, CFG.POT = base.roundTime, base.delay, base.rounds, base.pot
+	CFG.CONFISCATE_PCT, CFG.SETUP_TIME = base.cut, base.prep
+	CFG.ROADBLOCKS, CFG.SPIKE_TRAPS, CFG.RAIDER_CARS, CFG.LOOT_SPOTS, CFG.HELI_ON = base.blocks, base.spikes, base.cars, base.loot, base.heli
+	if T.Icons.gear ~= nil then
+		T.Icons.gear.perk = { guard = M.default("perk_guard"), police = M.default("perk_police") }
+	end
 	for role, guns in base.guns do
 		CFG.GUNS[role] = table.clone(guns)
 	end
@@ -168,6 +183,8 @@ local function team_of_player(): string?
 	return nil
 end
 
+M.override = nil :: { [string]: any }?
+
 -- Call in start_match, after build_roster() and before start_round().
 function M.match_start()
 	restore()
@@ -182,11 +199,21 @@ function M.match_start()
 	end
 	if quiet then
 		v.markers = base.view
+	else
+		for k, o in M.override or {} do -- a test of the test list
+			v[k] = M.clean(k, o)
+		end
 	end
 	live = v
 	if not quiet then
 		CFG.ROUND_TIME = v.round_time * 60.0
 		CFG.POLICE_DELAY = v.police_delay + 0.0
+		CFG.CONFISCATE_PCT = v.police_cut / 100
+		CFG.SETUP_TIME = v.prep_time + 0.0
+		CFG.ROADBLOCKS, CFG.SPIKE_TRAPS, CFG.RAIDER_CARS, CFG.LOOT_SPOTS, CFG.HELI_ON = v.max_roadblock, v.max_spikes, v.max_car, v.max_loot, v.heli
+		if T.Icons.gear ~= nil then
+			T.Icons.gear.perk = { guard = v.perk_guard, police = v.perk_police }
+		end
 		CFG.ROUNDS = v.rounds
 		CFG.POT = v.pot * 1000
 		for _, role in ROLES do
@@ -319,8 +346,16 @@ M.ROWS = {
 	{ key = "police", label = "Police", on = "ON  (5v5v5)", off = "OFF  (5v5 only)", help = "Off: only guards against raiders. No police, no road blocks, nothing is seized." },
 	{ key = "rounds", label = "Rounds", help = "The teams swap sides after each one." },
 	{ key = "round_time", label = "Round time", unit = "min" },
+	{ key = "pick_time", label = "Spawn selector", unit = "s", by = 5, help = "Before each prep: pick your spot, else it is random. 0: off, by number." },
+	{ key = "prep_time", label = "Prep time", unit = "s", by = 5, help = "Guards fortify the building, raiders wait outside." },
 	{ key = "police_delay", label = "Police come after", unit = "s", by = 10, help = "Counted from the first hit or the loot alarm." },
+	{ key = "police_cut", label = "Police cut of confiscated goods", unit = "%", by = 5, help = "Their share of what is left in the building when they win or raiders got away. Guards keep the rest." },
 	{ key = "pot", label = "Goods in the building", unit = "000 $", by = 20 },
+	{ key = "max_loot", label = "Loot spots per round", help = "Picked at random from those you marked. The goods are shared out." },
+	{ key = "max_car", label = "Getaway cars per round", help = "At most this many of the marked car spots, picked at random." },
+	{ key = "heli", label = "Getaway helicopter" },
+	{ key = "max_roadblock", label = "Road blocks per round", help = "At most this many of the marked ones. Police pick which." },
+	{ key = "max_spikes", label = "Spike traps per round", help = "At most this many of the marked ones. Police pick which." },
 	{ key = "loot_alarm", label = "Loot alarm calls the police", help = "The first package taken starts the police clock too." },
 	{ key = "barricades", label = "Barricades" },
 	{ key = "knockdown_me", label = "You can be knocked down", help = "Off: a deadly hit kills you at once." },
@@ -336,7 +371,7 @@ M.ROWS = {
 		return M.WEATHERS[v]
 	end },
 } :: { Item }
-M.GUN_ROWS = { { key = "my_guns", label = "Use these guns yourself", help = "Only guns you carry: nothing is added to or removed from your bag." } } :: { Item }
+M.GUN_ROWS = { { key = "my_guns", label = "Use these guns yourself", help = "Guns you own but do not carry are lent. After the match all is as it was." } } :: { Item }
 for _, role in ROLES do
 	local cap = string.upper(string.sub(role, 1, 1)) .. string.sub(role, 2)
 	table.insert(M.GUN_ROWS, { key = "gun_" .. role, label = cap .. " gun", names = function(v: number): string
@@ -345,11 +380,16 @@ for _, role in ROLES do
 	table.insert(M.GUN_ROWS, { key = "pistol_" .. role, label = cap .. " pistol", names = function(v: number): string
 		return if v == 0 then "default" else PISTOLS[v].name
 	end })
+	if role == "guard" then
+		table.insert(M.GUN_ROWS, { key = "perk_guard", label = "Guards with a demo pack", help = "Team perk: a molotov, a grenade and a C4 each. Passed on during the prep." })
+	elseif role == "police" then
+		table.insert(M.GUN_ROWS, { key = "perk_police", label = "Officers with a flashbang", help = "Team perk: one flashbang each. Passed on during the prep." })
+	end
 end
 
 function M.show(r: Item): string
 	local v = M.want(r.key)
-	if (r.key == "police_delay" or r.key == "loot_alarm") and not M.want("police") then
+	if (r.key == "police_delay" or r.key == "police_cut" or r.key == "perk_police" or r.key == "max_roadblock" or r.key == "max_spikes" or r.key == "loot_alarm") and not M.want("police") then
 		return "-  (no police)"
 	end
 	if type(v) == "boolean" then
@@ -358,7 +398,7 @@ function M.show(r: Item): string
 	if r.names ~= nil then
 		return r.names(v)
 	end
-	return if r.key == "pot" then string.format("$%d,000", v) elseif r.unit ~= nil then string.format("%d %s", v, r.unit) else tostring(v)
+	return if r.key == "pot" then string.format("$%d,000", v) elseif r.unit ~= nil then string.format(if r.unit == "%" then "%d%s" else "%d %s", v, r.unit) else tostring(v)
 end
 
 -- One step to the left (-1) or right (1). Lists go round, numbers stop at their ends.
@@ -439,9 +479,11 @@ function M.init(t: any)
 	for role, list in CFG.GUNS do
 		guns[role] = table.clone(list)
 	end
-	base = { roundTime = CFG.ROUND_TIME, delay = CFG.POLICE_DELAY, rounds = CFG.ROUNDS, pot = CFG.POT, guns = guns, view = T.Icons.x.TEST_VIEW }
+	base = { roundTime = CFG.ROUND_TIME, delay = CFG.POLICE_DELAY, cut = CFG.CONFISCATE_PCT, blocks = CFG.ROADBLOCKS, spikes = CFG.SPIKE_TRAPS, cars = CFG.RAIDER_CARS, loot = CFG.LOOT_SPOTS, heli = CFG.HELI_ON, prep = CFG.SETUP_TIME, rounds = CFG.ROUNDS, pot = CFG.POT, guns = guns, view = T.Icons.x.TEST_VIEW }
 	NUMBERS.round_time[1] = math.floor(CFG.ROUND_TIME / 60)
 	NUMBERS.police_delay[1] = math.floor(CFG.POLICE_DELAY)
+	NUMBERS.prep_time[1] = math.floor(CFG.SETUP_TIME)
+	NUMBERS.police_cut[1] = math.floor(CFG.CONFISCATE_PCT * 100 + 0.5)
 	NUMBERS.rounds[1] = CFG.ROUNDS
 	NUMBERS.pot[1] = CFG.POT // 1000
 	BOOLS.markers = T.Icons.x.TEST_VIEW == true
@@ -485,6 +527,8 @@ function M.test(): { { ok: boolean, text: string } }
 	eq(M.clean("markers", 1), M.default("markers"), "bad boolean gives the default")
 	eq(M.clean("nothing", 5), nil, "unknown key refused")
 	eq(M.default("police"), true, "police are on by default")
+	eq(M.clean("police_cut", 140), 100, "police cut capped at 100%")
+	eq(M.clean("police_cut", -5), 0, "police cut not below 0%")
 	for _, list in { M.ROWS, M.GUN_ROWS } do
 		for _, r in list do
 			eq(M.default(r.key) ~= nil and type(M.show(r)), "string", "the menu can show " .. r.key)

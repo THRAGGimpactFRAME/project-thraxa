@@ -9,23 +9,25 @@ type Marks = { [string]: { Spot } }
 type Setup = { name: string, marks: Marks, routeHeading: boolean? }
 type Problem = { level: string, text: string, role: string?, index: number?, at: Spot? }
 
+local Mark = require("thraxa_marking") :: any -- only its line functions (no game calls)
 local M: any = {}
 M.HOLD = 1.5 -- seconds 8 is held to open
 M.ORIGIN_KEEP = 150.0 -- a setup this close to the script's own motel point keeps that point
 M.problems = {} :: { Problem }
 
-local ROLES = { "raider", "police", "guard", "heli", "car", "building", "loot", "roadblock", "spikes", "prepzone", "floor1", "floor2", "floor3" }
-local OUTLINE: { [string]: boolean } = { building = true, prepzone = true, floor1 = true, floor2 = true, floor3 = true }
+local ROLES = { "raider", "police", "guard", "heli", "car", "building", "loot", "roadblock", "spikes", "prepzone", "floor1", "floor2", "floor3", "policezone", "escape" }
+local OUTLINE: { [string]: boolean } = { building = true, prepzone = true, floor1 = true, floor2 = true, floor3 = true, policezone = true, escape = true }
 local NAMES: { [string]: string } = {
 	raider = "raider spawn", police = "police spot", guard = "guard spawn", heli = "helicopter spot", car = "getaway car",
-	building = "building corner", loot = "loot spot", roadblock = "road block", spikes = "spike trap",
-	prepzone = "prep zone corner", floor1 = "closed floor 1 corner", floor2 = "closed floor 2 corner", floor3 = "closed floor 3 corner",
+	building = "building point", loot = "loot spot", roadblock = "road block", spikes = "spike trap",
+	prepzone = "prep zone point", floor1 = "flat block 1 corner", floor2 = "flat block 2 corner", floor3 = "flat block 3 corner",
+	policezone = "police zone corner", escape = "escape line corner",
 }
 
 local STEPS: { { id: string, title: string, role: string?, want: number?, optional: boolean?, help: string } } = {
 	{ id = "setup", title = "Which setup", help = "9 switches to your next setup. / removes this one, only when it has no marks at all." },
 	{ id = "new", title = "New setup", help = "Stand at the new place and press {save} twice. The other setups stay as they are." },
-	{ id = "building", title = "Building corners", role = "building", want = 3, help = "Walk round the outer walls. At each corner aim at it and press {save} (or hold {shot} and shoot it). Keep the order." },
+	{ id = "building", title = "Building lines", role = "building", want = 4, help = "Aim at one end of a wall and press {save}, then at its other end: one line. The next line can start anywhere. Go round the building; openings are closed straight." },
 	{ id = "heli", title = "Roof helicopter", role = "heli", want = 1, help = "Stand on the roof where the helicopter waits and press {save}." },
 	{ id = "tour", title = "Walk tour", optional = true, help = "{save} starts, walk through the whole building on foot, {save} again: guard spawns and loot spots are spread for you." },
 	{ id = "guard", title = "Guard spawns", role = "guard", want = 5, help = "Stand where a guard starts, inside the building, and press {save}." },
@@ -34,12 +36,14 @@ local STEPS: { { id: string, title: string, role: string?, want: number?, option
 	{ id = "car", title = "Getaway cars", role = "car", want = 3, help = "Stand where a car parks, face the way it should point, and press {save}. One is enough to play." },
 	{ id = "route", title = "Drive the police route", optional = true, help = "Get in a car far away, press {save}, drive the road to the building, {save} again: police spot and road blocks are placed along it." },
 	{ id = "police", title = "Police spot", role = "police", want = 1, help = "Stand on a road far from the building, where police cars start, and press {save}. Up to 3." },
-	{ id = "roadblock", title = "Road blocks", role = "roadblock", optional = true, help = "Stand in the middle of a road, face along it, press {save}. Up to 2." },
-	{ id = "spikes", title = "Spike traps", role = "spikes", optional = true, help = "Stand in the middle of a road, face along it, press {save}. Up to 2." },
-	{ id = "prepzone", title = "Prep zone", role = "prepzone", optional = true, help = "Corners of where guards may go during the 30 s prep. Aim and press {save}, one after another." },
-	{ id = "floor1", title = "Closed floor 1", role = "floor1", optional = true, help = "Stand on the floor nobody may use and mark its corners with {save}." },
-	{ id = "floor2", title = "Closed floor 2", role = "floor2", optional = true, help = "Stand on the floor nobody may use and mark its corners with {save}." },
-	{ id = "floor3", title = "Closed floor 3", role = "floor3", optional = true, help = "Stand on the floor nobody may use and mark its corners with {save}." },
+	{ id = "roadblock", title = "Road blocks", role = "roadblock", optional = true, help = "Stand in the middle of a road, face along it, press {save}. Up to 10; the menu says how many appear each round." },
+	{ id = "spikes", title = "Spike traps", role = "spikes", optional = true, help = "Stand in the middle of a road, face along it, press {save}. Up to 10; the menu says how many appear each round." },
+	{ id = "prepzone", title = "Prep zone", role = "prepzone", optional = true, help = "Lines round where guards may go during the prep: {save} at one end, {save} at the other. The next line can start anywhere." },
+	{ id = "floor1", title = "Flat block 1", role = "floor1", optional = true, help = "Closes a roof, a floor or a piece of ground: stand on it and mark its corners in order with {save}." },
+	{ id = "floor2", title = "Flat block 2", role = "floor2", optional = true, help = "Closes a roof, a floor or a piece of ground: stand on it and mark its corners in order with {save}." },
+	{ id = "floor3", title = "Flat block 3", role = "floor3", optional = true, help = "Closes a roof, a floor or a piece of ground: stand on it and mark its corners in order with {save}." },
+	{ id = "policezone", title = "Police zone", role = "policezone", optional = true, help = "Corners joined A-B-C and back to A, easiest with map waypoints: police who are in cannot leave. None: 1 km round." },
+	{ id = "escape", title = "Escape line", role = "escape", optional = true, help = "Corners joined A-B-C and back to A, easiest with map waypoints: raiders past it got away. None: 1 km round." },
 	{ id = "check", title = "What is missing", help = "Problems are listed here and marked in the world. {save} checks again." },
 	{ id = "share", title = "Share this setup", help = "{save} writes the setup as text to storage and vise.log. tools/setup_share.py saves it to a file." },
 }
@@ -80,9 +84,12 @@ end
 
 -- The same winding rule and wall slack as the main script's in_outline.
 function M.inside(poly: { Spot }, x: number, y: number, slack: number): boolean
-	local n, wind = #poly, 0
-	for i = 1, n do
-		local a, b = poly[i], poly[(i % n) + 1]
+	local wind = 0
+	for _, e in Mark.edges(poly) do
+		if e.kind == "solo" then
+			continue
+		end
+		local a, b = e.a, e.b
 		local dx, dy = b.x - a.x, b.y - a.y
 		local l2 = dx * dx + dy * dy
 		local t = if l2 > 0 then math.clamp(((x - a.x) * dx + (y - a.y) * dy) / l2, 0, 1) else 0
@@ -120,7 +127,7 @@ end
 
 -- Where this setup is: the building, else its first spawn or loot mark.
 function M.centre(marks: Marks): (number?, number?, number?)
-	if #marks.building >= 3 then
+	if Mark.ready(marks.building) then
 		local x, y = middle(marks.building)
 		return x, y, lowest(marks.building)
 	end
@@ -240,20 +247,33 @@ function M.check(marks: Marks): { Problem }
 	if #marks.car > 0 and #marks.car < 3 then
 		add("warn", string.format("only %d getaway car(s), 3 is usual", #marks.car), "car")
 	end
-	for _, role in { "prepzone", "floor1", "floor2", "floor3" } do
-		if #marks[role] > 0 and #marks[role] < 3 then
-			add("warn", string.format("%s: needs 3 corners or none", NAMES[role]), role, 1)
+	for _, role in { "prepzone", "floor1", "floor2", "floor3", "policezone", "escape" } do
+		if #marks[role] > 0 and not Mark.ready(marks[role]) then
+			add("warn", string.format(if role == "prepzone" then "%s: needs 2 lines or none" else "%s: needs 3 corners or none", NAMES[role]), role, 1)
+		end
+	end
+	for _, role in { "building", "prepzone" } do
+		local list = marks[role]
+		if Mark.loose(list) and #list % 2 == 1 then
+			add("warn", string.format("%s: the last line has no other end yet", role), role, #list)
+		end
+		for _, e in Mark.edges(list) do
+			if e.kind == "solo" and #list > 3 then
+				add("warn", string.format("%s: a line stands apart from the others and blocks nobody", role), role, table.find(list, e.a))
+			end
 		end
 	end
 	local poly = marks.building
-	if #poly >= 3 then
+	if #poly >= 3 and not Mark.ready(poly) then
+		add("error", "the building needs at least 2 lines", "building", 1)
+	elseif #poly >= 3 then
 		local area = 0.0
-		for i = 1, #poly do
-			local a, b = poly[i], poly[(i % #poly) + 1]
+		for _, e in Mark.edges(poly) do
+			local a, b = e.a, e.b
 			area += (a.x - poly[1].x) * (b.y - poly[1].y) - (b.x - poly[1].x) * (a.y - poly[1].y)
 		end
 		if math.abs(area) / 2 < 20.0 then
-			add("error", "the building outline is too small: walk the corners again", "building", 1)
+			add("error", "the building outline is too small: mark the lines again", "building", 1)
 		end
 		for i, p in marks.loot do
 			if not M.inside(poly, p.x, p.y, 1.0) then
@@ -283,14 +303,26 @@ function M.check(marks: Marks): { Problem }
 		for _, role in { "floor1", "floor2", "floor3" } do
 			local f = marks[role]
 			if #f >= 3 and p.z - lowest(f) >= -1.3 and p.z - lowest(f) <= 1.9 and M.inside(f, p.x, p.y, 0.0) then
-				add("error", string.format("loot spot %d is in a closed floor zone", i), "loot", i)
+				add("error", string.format("loot spot %d is in a flat block", i), "loot", i)
 			end
+		end
+	end
+	local hp = marks.heli[1]
+	for _, role in { "floor1", "floor2", "floor3" } do
+		local f = marks[role]
+		if hp ~= nil and #f >= 3 and hp.z - lowest(f) >= -1.3 and hp.z - lowest(f) <= 1.9 and M.inside(f, hp.x, hp.y, 0.0) then
+			add("error", "the helicopter stands on a flat block: raiders could not reach it", "heli", 1)
 		end
 	end
 	local cx, cy = M.centre(marks)
 	if cx ~= nil and cy ~= nil then
+		for _, role in { "policezone", "escape" } do
+			if Mark.ready(marks[role]) and not M.inside(marks[role], cx, cy, 0.0) then
+				add("error", string.format("the building is outside the %s", if role == "escape" then "escape line" else "police zone"), role, 1)
+			end
+		end
 		for _, role in ROLES do
-			local far = if role == "police" or role == "roadblock" or role == "spikes" then 2500.0 else 600.0
+			local far = if role == "police" or role == "roadblock" or role == "spikes" then 2500.0 elseif role == "policezone" or role == "escape" then 6000.0 else 600.0
 			for i, p in marks[role] do
 				if dist(p.x, p.y, cx, cy) > far then
 					add("error", string.format("%s %d is %.0f m away: from another place?", NAMES[role], i, dist(p.x, p.y, cx, cy)), role, i)
@@ -416,9 +448,6 @@ end
 function M.apply()
 	if T == nil then
 		return
-	end
-	if T.poly_reset ~= nil then
-		T.poly_reset()
 	end
 	local x, y, z = M.centre(T.marks)
 	if x == nil or y == nil or z == nil then
@@ -565,7 +594,7 @@ end
 -- Degrees for police car k when its mark came from a driven route, else nil (nose toward the base).
 function M.police_heading(k: number): number?
 	local cur = M.current()
-	local p = if T ~= nil then T.marks.police[k] else nil
+	local p = if T ~= nil then T.Icons.spawns.list("police")[k] else nil
 	if cur == nil or not cur.routeHeading or p == nil or p.h == nil then
 		return nil
 	end
@@ -727,7 +756,7 @@ function M.finish_tour(path: { Spot }): (number, number)
 	local marks = T.marks
 	local inside: { Spot } = {}
 	for _, p in path do
-		if #marks.building < 3 or M.inside(marks.building, p.x, p.y, -0.0) then
+		if not Mark.ready(marks.building) or M.inside(marks.building, p.x, p.y, -0.0) then
 			table.insert(inside, p)
 		end
 	end
@@ -1081,7 +1110,7 @@ function M.draw()
 end
 
 -- T: helpers from the main script: S, CFG, marks, dbg, coords, player_ped, player_vehicle,
--- add_blip_at, remove_blip, Icons (dd, keys), role(), set_role(role), mark_here(), poly_reset().
+-- add_blip_at, remove_blip, Icons (dd, keys), role(), set_role(role), mark_here().
 function M.init(helpers: any)
 	T = helpers
 	local m = T.CFG.MOTEL
@@ -1143,6 +1172,9 @@ function M.test(): { { ok: boolean, text: string } }
 	marks.guard = { { x = 1.5, y = 2.25, z = 3.0, h = 1.5 } }
 	local back = M.decode(M.encode({ name = "A|b;c", marks = marks, routeHeading = true }))
 	is(back ~= nil and back.name == "A b c" and back.routeHeading == true and #back.marks.building == 4 and back.marks.guard[1].h == 1.5, "share text goes there and back")
+	marks.building = Mark.to_lines({ at(20, 0), at(0, 0), at(0, 20), at(20, 20) })
+	back = M.decode(M.encode({ name = "l", marks = marks }))
+	is(back ~= nil and Mark.loose(back.marks.building) and M.inside(back.marks.building, 10, 10, 0) and not M.inside(back.marks.building, 25, 10, 0.5), "loose lines survive the share text and have an inside")
 	is(M.decode("hello") == nil and M.decode("THRAXA1|x|0|guard=1,2") == nil, "broken share text is refused")
 	return out
 end

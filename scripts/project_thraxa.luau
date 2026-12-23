@@ -53,6 +53,8 @@ local CFG = {
 	SPIKE_TRAPS = 2, -- spike trap marks used (a strip and one police car each)
 	SETUP_TIME = 30.0, -- setup phase: guards fortify inside, raiders wait outside the building
 	ROOF_DROP = 1.0, -- the roof zone starts this far below the heli mark's height
+	HELI_ON = true, -- the raiders' helicopter on the roof
+	LOOT_SPOTS = 1, -- loot spots used per round, picked at random from the marked ones
 	RAIDER_CARS = 3, -- getaway cars: one at each "car" mark, all of them every round
 }
 
@@ -286,6 +288,11 @@ local Icons = {
 	lab = require("thraxa_lab") :: any, -- test ground, only for tools/lab.sh
 	set = require("thraxa_settings") :: any, -- the match settings
 	keys = require("thraxa_keys") :: any, -- hotkeys of one or two keys
+	spawns = require("thraxa_spawns") :: any, -- pick your spawn before each prep, and which marks count this round
+	loadout = require("thraxa_loadout") :: any, -- the countdown, and what you pick during the prep
+	tour = require("thraxa_tour") :: any, -- the test list, A to Z
+	side_event = (nil :: any) :: (any) -> (), -- set below: starts a match on one side
+	loot_event = (nil :: any) :: (any) -> (),
 	menu = require("thraxa_menu") :: any, -- the menu on screen: custom match, hotkeys, guns
 	round = require("thraxa_round") :: any, -- report card, records, watching a teammate
 	me = require("thraxa_me") :: any, -- your own knock-down
@@ -1130,7 +1137,7 @@ local marks: { [string]: { Spot } } = Icons.mark.marks
 
 -- ---- Building outline (marked corners) -> lock-in zone and guard floors ----
 local function bldg_ready(): boolean
-	return #marks.building >= 3
+	return Icons.mark.ready(marks.building)
 end
 
 local function bldg_ground_z(): number
@@ -1159,34 +1166,16 @@ local function seg_dist(px: number, py: number, ax: number, ay: number, bx: numb
 	return dist2d(px, py, ax + t * dx, ay + t * dy)
 end
 
--- The marked corners joined in the order they were walked (wings and notches keep their shape).
--- A point within 0.5 m of the one before it is a double tap and is skipped.
-local polyCache: { Spot } = {}
-local polyN = -1
-local function bldg_poly(): { Spot }
-	if polyN == #marks.building then
-		return polyCache
-	end
-	polyCache = {}
-	for _, p in marks.building do
-		local last = polyCache[#polyCache]
-		if last == nil or dist2d(p.x, p.y, last.x, last.y) >= 0.5 then
-			table.insert(polyCache, p)
-		end
-	end
-	polyN = #marks.building
-	return polyCache
-end
-
 -- Inside the marked outline (non-zero winding, so a re-walked stretch stays inside), with a
 -- little slack at the walls.
 local function in_outline(x: number, y: number, margin: number?, other: { Spot }?): boolean
 	local slack = margin or CFG.BLDG_MARGIN
-	local poly = other or bldg_poly()
-	local n = #poly
 	local wind = 0
-	for i = 1, n do
-		local a, b = poly[i], poly[(i % n) + 1]
+	for _, e in Icons.mark.edges(other or marks.building) do
+		if e.kind == "solo" then
+			continue
+		end
+		local a, b = e.a, e.b
 		local d = seg_dist(x, y, a.x, a.y, b.x, b.y)
 		if slack >= 0 and d <= slack then
 			return true
@@ -1207,11 +1196,12 @@ end
 
 -- A spot just outside the outline, next to (x, y): out through the nearest wall.
 local function outside_point(x: number, y: number, other: { Spot }?): (number, number)
-	local poly = other or bldg_poly()
-	local n = #poly
 	local bestD, qx, qy, nx, ny = math.huge, x, y, 0.0, 0.0
-	for i = 1, n do
-		local a, b = poly[i], poly[(i % n) + 1]
+	for _, e in Icons.mark.edges(other or marks.building) do
+		if e.kind == "solo" then
+			continue
+		end
+		local a, b = e.a, e.b
 		local dx, dy = b.x - a.x, b.y - a.y
 		local l2 = dx * dx + dy * dy
 		if l2 > 0 then
@@ -1272,7 +1262,7 @@ local function assign_round_spawns()
 	local z = base_z()
 	for _, b in S.bots do
 		local role = bot_role(b)
-		local list: { Spot } = marks[role]
+		local list: { Spot } = Icons.spawns.list(role)
 		-- Every guard and raider starts on their own marked spot (slot 1 on mark 1, and so on).
 		b.spawnMarked = #list > 0
 		if #list > 0 then
@@ -1288,7 +1278,7 @@ local function assign_round_spawns()
 				local sx, sy = outside_point(b.spawn.x, b.spawn.y) -- a raider spot on the wall: step outside
 				b.spawn = { x = sx, y = sy, z = b.spawn.z }
 			end
-			if role == "raider" and #marks.prepzone >= 3 and in_outline(b.spawn.x, b.spawn.y, CFG.SETUP_MARGIN, marks.prepzone) then
+			if role == "raider" and Icons.mark.ready(marks.prepzone) and in_outline(b.spawn.x, b.spawn.y, CFG.SETUP_MARGIN, marks.prepzone) then
 				local sx, sy = outside_point(b.spawn.x, b.spawn.y, marks.prepzone) -- raiders start outside the prep zone
 				b.spawn = { x = sx, y = sy, z = b.spawn.z }
 			end
@@ -1327,7 +1317,6 @@ local LOOT_OFFSETS = {
 	{ x = -6.0, y = -8.0 },
 	{ x = 0.0, y = 12.0 },
 }
-local LOOT_PICK = 1 -- loot spots used per round: ONE of the marked ones, picked at random
 local SPAWN_COOLDOWN = 0.12
 local spawn_clock = 0.0
 
@@ -1530,7 +1519,7 @@ end
 -- Why you can't take any more.
 function Icons.full_text(b: Bot): string
 	if b.bags >= CFG.BAGS_PER_PLAYER then
-		return "Both bags are full: get out by the roof heli or 1 km away"
+		return "Both bags are full: get out by the roof heli or " .. Icons.x.getaway()
 	elseif b.bags > 0 then
 		return "Your bag is full and your team has no bag left: get out"
 	end
@@ -1921,12 +1910,12 @@ local function init_loot_spots()
 			table.insert(pool, { x = m.x + o.x, y = m.y + o.y, z = z })
 		end
 	end
-	-- Pick LOOT_PICK random spots this round and split the pot's packages across them.
+	-- Pick CFG.LOOT_SPOTS random spots this round and split the pot's packages across them.
 	for i = #pool, 2, -1 do
 		local j = math.random(1, i)
 		pool[i], pool[j] = pool[j], pool[i]
 	end
-	local n = math.min(LOOT_PICK, #pool)
+	local n = math.min(CFG.LOOT_SPOTS, #pool)
 	local items = math.ceil(CFG.POT / CFG.BAG_MAX * CFG.BAG_PACKS)
 	for i = 1, n do
 		local p = pool[i]
@@ -2184,7 +2173,7 @@ end
 -- Where police car k waits: its own police mark, or lined up 10 m behind mark #1.
 local function police_car_spot(k: number): (number, number, number, number)
 	local m = CFG.MOTEL
-	local list = marks.police
+	local list = Icons.spawns.list("police")
 	local bx, by, bz
 	if #list >= k then
 		bx, by, bz = list[k].x, list[k].y, list[k].z
@@ -2689,7 +2678,7 @@ local function protect_empty_vehicles()
 	-- is in the air or off its mark, is dropped back on its wheels.
 	-- GET_ENTITY_ROTATION and SET_ENTITY_HEADING use radians (measured in game).
 	for i, v in S.raiderCars do
-		local c = marks.car[i]
+		local c = Icons.spawns.list("car")[i]
 		if c ~= nil and valid(v) and S.vehProtect[v] == true then
 			local untilT = S.carSettle[v]
 			if untilT == nil then
@@ -2911,6 +2900,10 @@ local function update_heli()
 	if S.heliSpawned then
 		return
 	end
+	if not CFG.HELI_ON then -- off in the menu
+		S.heliSpawned = true
+		return
+	end
 	local hx, hy, hz = heli_spot()
 	local heli = get_vehicle("heli", MODEL_HELI, hx, hy, hz, 0.0)
 	if heli ~= nil then
@@ -2922,9 +2915,9 @@ local function update_heli()
 	end
 end
 
--- Raiders' getaway cars: one parked at every "car" mark (up to 3), all of them every round.
+-- Raiders' getaway cars: one at every "car" mark, up to the menu's number a round (more marked: some at random).
 local function update_raider_car()
-	for i, c in marks.car do
+	for i, c in Icons.spawns.list("car") do
 		if i > CFG.RAIDER_CARS then
 			break
 		end
@@ -3214,7 +3207,7 @@ local function tick_police_car(dt: number)
 			continue
 		end
 		local d = dist2d(cx, cy, m.x, m.y)
-		if d <= CFG.POLICE_ZONE and not S.policeInZone then
+		if not S.policeInZone and not Icons.x.beyond("policezone", cx, cy) then
 			S.policeInZone = true
 			S.roundTag = "POLICE IN THE ZONE — they can't leave it now"
 		end
@@ -3981,10 +3974,11 @@ local function start_round()
 		S.guardTeam, S.raiderTeam = "B", "A"
 	end
 	init_loot_spots()
+	local picking = Icons.spawns.begin() -- the spawn selector: you are placed when it closes
 	assign_round_spawns()
 	setup_relationships()
 	for _, b in S.bots do
-		if b.isPlayer and b.team ~= "P" then -- (police: once the call comes, Icons.x.police_go)
+		if b.isPlayer and b.team ~= "P" and not picking then -- (police: once the call comes, Icons.x.police_go)
 			place_player(b)
 		end
 	end
@@ -4109,7 +4103,7 @@ local function end_round(reason: string)
 	local guardsAlive = living_role("guard")
 	local raidersActive = living_role("raider")
 	local policeAlive = living_role("police")
-	-- Police confiscate 25% of what is LEFT in the base when they took out both squads, or when
+	-- Police confiscate a share (menu: police cut, 25%) of what is LEFT in the base when they took out both squads, or when
 	-- raiders got away past them (heli or 1 km street escape) — police lose those raiders.
 	local escaped = false
 	for _, b in S.bots do
@@ -4120,7 +4114,7 @@ local function end_round(reason: string)
 	local confiscated = 0
 	local policeWon = policeAlive > 0 and raidersActive == 0 and guardsAlive == 0
 	if reason ~= "timeout" and S.dispatchStarted and (policeWon or escaped) then
-		confiscated = math.floor(S.pot * CFG.CONFISCATE_PCT)
+		confiscated = math.floor(S.pot * CFG.CONFISCATE_PCT + 0.5)
 	end
 	-- Raiders keep what they carried out; guards keep what is left in the base.
 	S.banked[S.raiderTeam] += S.roundBanked[S.raiderTeam]
@@ -4332,8 +4326,8 @@ local function status_tick(dt: number)
 						if S.guardsDead and not b.down and b.isPlayer and S.heli ~= nil and valid(S.heli) and Icons.at_heli_height(z) and dist2d(x, y, S.heliPos.x, S.heliPos.y) <= 12.0 then
 							b.escaped = true -- player reached the helicopter
 							S.roundBanked[S.raiderTeam] += b.bag
-						elseif S.guardsDead and not b.down and d > CFG.POLICE_ZONE then
-							b.escaped = true -- street escape: crossed the 1 km line
+						elseif S.guardsDead and not b.down and Icons.x.beyond("escape", x, y) then
+							b.escaped = true -- street escape: crossed the escape line (or the 1 km ring)
 							S.roundBanked[S.raiderTeam] += b.bag
 						elseif S.setupLeft > 0 and (in_building(x, y, z, CFG.SETUP_MARGIN) or Icons.x.in_prep(x, y, z, CFG.SETUP_MARGIN)) then
 							-- Setup phase: the building belongs to the guards until the timer runs out.
@@ -4395,13 +4389,14 @@ local function status_tick(dt: number)
 							clamp_to_radius(h, x, y, z, CFG.BASE_RADIUS)
 						end
 					elseif role == "police" then -- each officer from the moment they are in
-						if d <= CFG.POLICE_ZONE then
+						if not Icons.x.beyond("policezone", x, y) then
 							b.inZone = true
+							Icons.x.police_back(b, h, x, y, z, false)
 							if not b.wentIn and in_building(x, y, z) then
 								b.wentIn = true
 								dbg(string.format("police officer %d is in the building", b.idx))
 							end
-						elseif b.inZone then
+						elseif b.inZone and not Icons.x.police_back(b, h, x, y, z, true) then
 							clamp_to_radius(h, x, y, z, CFG.POLICE_ZONE - 2.0)
 						end
 					end
@@ -4474,7 +4469,7 @@ local function round_tick(dt: number)
 		if S.stateClock < 2.5 then
 			S.roundTag = "Clearing 100 m around the base..."
 		end
-		if S.stateClock < 2.5 or (not S.sweepDone and S.stateClock < 12.0) then
+		if S.stateClock < 2.5 or (not S.sweepDone and S.stateClock < 12.0) or Icons.spawns.choosing() then
 			return
 		end
 		spawn_tick(dt)
@@ -4611,6 +4606,8 @@ end
 
 vise.ui.on_hud(function()
 	pcall(Icons.x.wall_draw)
+	pcall(Icons.loadout.draw)
+	pcall(Icons.tour.draw)
 	local okm, shown = pcall(Icons.menu.draw)
 	if okm and shown == true then
 		return
@@ -4626,7 +4623,7 @@ vise.ui.on_hud(function()
 		lines = {
 			Icons.x.title() :: string,
 			string.format(
-				"MARK: %s (raider %d | police %d | guard %d | heli %d | car %d | building corners %d | loot %d | roadblock %d | spikes %d | prepzone corners %d | %s) — {save} save here | {role} next kind (hold: build mode) | {undo} undo (hold: clear) | {wall} pink wall %s",
+				"MARK: %s (raider %d | police %d | guard %d | heli %d | car %d | building points %d | loot %d | roadblock %d | spikes %d | prepzone points %d | %s) — {save} save here | {role} next kind (hold: build mode) | {undo} undo (hold: clear) | {wall} pink wall %s",
 				Icons.mark.ROLES[Icons.mark.role],
 				#marks.raider,
 				#marks.police,
@@ -4641,7 +4638,7 @@ vise.ui.on_hud(function()
 				Icons.x.floor_counts(),
 				if Icons.x.wallOff then "off" else "on"
 			),
-			if bldg_ready() then string.format("Building lock-in: ON (%d points, joined in the order you walked them)", #marks.building) else "Building lock-in: OFF — walk the outer walls and mark each corner in order",
+			if bldg_ready() then string.format("Building lock-in: ON (%d points)", #marks.building) else "Building lock-in: OFF — mark lines along the outer walls, two points each",
 			"{flag} in a vehicle: remove that vehicle every round | {flag} on foot next to goods: remove those goods every round",
 			S.roundTag,
 		}
@@ -4653,7 +4650,7 @@ vise.ui.on_hud(function()
 			elseif S.firstHit then string.format("POLICE in %s", fmt_time(CFG.POLICE_DELAY - S.policeTimer))
 			else "POLICE: waiting for " .. (if Icons.x.prep.ALARM then "a first hit or a taken package" else "first hit")
 		lines = {
-			string.format("PROJECT THRAXA  Round %d/%d  [%s]  %s   ({stop} end round | hold: end match | {menu} menu)", S.round, CFG.ROUNDS, S.state, fmt_time(S.t_round)),
+			string.format("PROJECT THRAXA  Round %d/%d  [%s]  %s", S.round, CFG.ROUNDS, S.state, fmt_time(S.t_round)),
 			string.format(
 				if cops then "Guards(%s) alive %d | Raiders(%s) alive %d | Police alive %d" else "Guards(%s) alive %d | Raiders(%s) alive %d",
 				S.guardTeam,
@@ -4669,9 +4666,9 @@ vise.ui.on_hud(function()
 				police
 			),
 			string.format(if cops then "TOTAL  A $%d | B $%d | Police $%d" else "TOTAL  A $%d | B $%d", S.banked.A, S.banked.B, S.banked.P),
-			if S.setupLeft > 0 then string.format(if #marks.prepzone >= 3 then "PREP %s — guards may use the whole pink zone | raiders wait outside it | roof closed" else "SETUP %s — guards fortify inside | raiders wait outside | roof closed", fmt_time(S.setupLeft + 0.99))
+			if S.setupLeft > 0 then string.format(if Icons.mark.ready(marks.prepzone) then "PREP %s — guards may use the whole pink zone | raiders wait outside it | roof closed" else "SETUP %s — guards fortify inside | raiders wait outside | roof closed", fmt_time(S.setupLeft + 0.99))
 				elseif S.raiderLock then "RAIDERS LOCKED IN THE BUILDING | roof closed until every guard is dead"
-				elseif S.guardsDead then "Building open — roof heli open to raiders, or escape 1 km by street"
+				elseif S.guardsDead then "Building open — roof heli open to raiders, or get " .. Icons.x.getaway() .. " by street"
 				else "Roof closed until every guard is dead",
 			S.roundTag,
 		}
@@ -4698,6 +4695,9 @@ vise.ui.on_hud(function()
 				end
 			end
 		end
+	end
+	if S.active then
+		lines[#lines + 1] = "{stop} end round (hold: end match) | {menu} menu"
 	end
 	for i, text in lines do
 		vise.ui.draw_text(335, 105 + (i - 1) * 22, Icons.keys.text(text), 255, 255, 255, 255) -- beside the panel VODKA draws in the corner
@@ -4842,9 +4842,16 @@ end)
 Icons.gear.init({ N = N, player_ped = player_ped, dbg = dbg, me_bot = me_bot, bot_role = bot_role, side = function(): string
 	return Icons.x.my_side()
 end })
+Icons.gear.quiet = function(): boolean
+	return Icons.x.forced == true or S.lootTest == true
+end
 
 -- Side test (tools/side_test.sh): a match on the side named, or "stop". What you chose yourself stays.
-vise.events.on("thraxa:side", function(payload: any)
+Icons.side_event = function(payload: any)
+	if payload == "loot" then
+		Icons.loot_event(nil)
+		return
+	end
 	if Icons.tests.running() or type(payload) ~= "string" then
 		return
 	end
@@ -4857,6 +4864,7 @@ vise.events.on("thraxa:side", function(payload: any)
 	if payload == nil then
 		return
 	end
+	Icons.spawns.skip = true -- tests start on their own numbers (thraxa_spawns.luau)
 	if Icons.x.SEAT[payload] == nil then
 		stop_match(true)
 		return
@@ -4866,10 +4874,13 @@ vise.events.on("thraxa:side", function(payload: any)
 	start_match()
 	Icons.x.side = own
 	dbg("side test: " .. payload .. ", you are " .. Icons.x.my_role() .. (if S.active then "" else " (not started)"))
+end
+vise.events.on("thraxa:side", function(payload: any)
+	Icons.side_event(payload)
 end)
 
 -- Loot practice (tools/loot_practice.sh): a match with you alone as a raider, put at the goods.
-vise.events.on("thraxa:loottest", function(payload: any)
+Icons.loot_event = function(payload: any)
 	if Icons.tests.running() then
 		return
 	end
@@ -4883,6 +4894,9 @@ vise.events.on("thraxa:loottest", function(payload: any)
 		Icons.x.auto_start()
 	end
 	dbg("loot practice: " .. (if S.active then "starting" else "not started: " .. S.roundTag))
+end
+vise.events.on("thraxa:loottest", function(payload: any)
+	Icons.loot_event(payload)
 end)
 
 Icons.x.init({
@@ -4963,13 +4977,22 @@ Icons.build.init({
 	set_role = function(role: string)
 		Icons.mark.role = table.find(Icons.mark.ROLES, role) or Icons.mark.role
 	end,
-	poly_reset = function()
-		polyN = -1
-	end,
 })
 Icons.me.init(Icons.x.T)
 Icons.set.init(Icons.x.T)
 Icons.menu.init(Icons.x.T)
+Icons.spawns.init(Icons.x.T)
+Icons.spawns.apply = function() -- the selector closed: everyone to their spot, then the bots come
+	assign_round_spawns()
+	for _, b in S.bots do
+		if b.isPlayer and b.team ~= "P" then
+			place_player(b)
+		end
+	end
+	S.stateClock = math.min(S.stateClock, 12.0) -- the time for the bots to appear starts now
+end
+Icons.loadout.init(Icons.x.T)
+Icons.tour.init(Icons.x.T)
 Icons.round.init(Icons.x.T)
 
 local junkVeh: string? = nil
@@ -4998,6 +5021,9 @@ vise.on_tick(function(dt: number)
 	S.clock += dt
 	Icons.keys.tick(dt) -- before everything that asks for a hotkey
 	Icons.menu.tick(dt)
+	Icons.spawns.tick(dt)
+	Icons.loadout.tick(dt)
+	Icons.tour.tick(dt)
 	Icons.build.tick(dt) -- before the key handlers
 	if S.active and (S.state == "active" or S.state == "spawning") then
 		Icons.watch_shots()
@@ -5154,5 +5180,7 @@ vise.on_unload(function(_reason)
 	pcall(Icons.build.unload)
 	pcall(Icons.round.unload)
 	pcall(Icons.set.unload)
+	pcall(Icons.loadout.unload)
+	pcall(Icons.tour.unload)
 	pcall(Icons.gear.flush)
 end)
